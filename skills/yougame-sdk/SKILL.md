@@ -219,6 +219,8 @@ YouGame provides membership, invitations, matchmaking, local participant claims,
 
 Read the Multiplayer section of https://yougame.co/sdk.md for method/event details.
 
+Lobby strip and parties (staging only, not live yet): a game already on joinLobby that joins Friends when multiplayer.invite is set needs no change; the SDK's result card becomes one line on the strip, and YouGame.init({ lobbyUi: "card" }) keeps the old cards. Read "Lobby strip and parties: what an existing game must change" in https://yougame.co/sdk.md.
+
 Voice chat is the site's (friends in a match, from the lobby) and needs no game code. A game
 with a map can make it proximity chat when the creator asks: call
 `YouGame.voice.proximity({ me: { x, y }, players: { [playerId]: { x, y } }, range, near, stereo })`
@@ -314,13 +316,17 @@ the queue's `matched` step, and what is not available: engine servers and direct
 parts (publish.md "Ship updates smoothly" has the detail). 1) Release from GitHub: link the repo on Manage → GitHub,
 and each published release, with a `.zip` per OS and its `yougame-native.json` inside, becomes the listing's Latest
 test build within minutes, or about 90 s with the release-notice workflow; the owner promotes it, or turns on
-"Promote each new release automatically". 2) Set `"netplay_key"` in `yougame-native.json` and own it: keep it while a
-release still plays the last one, and change it together with `"update": "required"` when sync breaks. Check which it
-is by running the old and new builds in a hidden match on identical inputs and comparing a per-frame state checksum.
-Without a key, only the exact same build meets online, so every release splits players. 3) A required update never
-stops a running match: older copies are refused at their next online match and offered the update. Optional updates
-change nothing for players already playing. 4) Never tie an online mode, lobby or compatibility string to one build
-id, version or hash; `netplay_key` is the one place that says which builds play together.
+"Promote each new release automatically". 2) Set `"netplay_key"` in `yougame-native.json` and own it: it is the
+build's compatibility version (`compatibility` is its new name, which `upload-native.mjs` sends as `netplay_key`).
+Keep it while play doesn't change; change it, together with `"update": "required"`, when it does. Check which it is
+by running the old and new builds in a hidden match on identical inputs and comparing a per-frame state checksum.
+Declare the build's online `"modes"` beside it: when a build lists `modes`, a player is only matched or seated in a
+mode it lists; with none, any mode the game asks for. Without a version, only the exact same build meets online, so
+every release splits players. Coming update: a game and its remixes share a version's pool and replays, and a build
+with 3 desynced matches is moved to a version of its own. 3) A required update never stops a running match: older
+copies are refused at their next online match and offered the update. Optional updates change nothing for players
+already playing. 4) Never tie an online mode, lobby or compatibility string to one build id, version or hash;
+`netplay_key` is the one place that says which builds play together.
 
 **Saves are the step a native build must not skip.** Nothing on the platform can see a native
 game's save folder, so the program syncs its own files with the bridge's `saveFile*` messages,

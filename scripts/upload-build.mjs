@@ -26,11 +26,13 @@ import * as zlib from "node:zlib";
 var APP_SCHEME = process.env.NEXT_PUBLIC_SITE_URL === "https://staging.yougame.co" ? "yougame-staging" : "yougame";
 
 // src/lib/orca.ts
-var ORCA_LINEAGE = Object.freeze({ "0.3.51": "0.3.44" });
+var ORCA_LINEAGE = Object.freeze({ "0.3.51": "0.3.44", "0.3.940": "0.3.110", "0.3.950": "0.3.110", "0.3.970": "0.3.110", "0.3.980": "0.3.110", "0.3.990": "0.3.110", "0.3.991": "0.3.110", "0.3.992": "0.3.110", "0.3.995": "0.3.110" });
 var MAX_RUNTIME_FILE_BYTES = 4 * 1024 * 1024 * 1024;
 var LINUX_PACKS_STAGING = process.env.NEXT_PUBLIC_SITE_URL === "https://staging.yougame.co";
 var ORCA_STATS = ["off", "ping", "fps", "detailed"];
 var STATS_VALUES = [...ORCA_STATS, "fps-only"];
+var ORCA_DELAYS = ["1", "2", "3", "4", "5", "6"];
+var ORCA_DELAY_CHOICES = ["auto", ...ORCA_DELAYS];
 var ORCA_DELAY_PICKER = process.env.NODE_ENV === "development";
 
 // src/lib/base-game.ts
@@ -84,6 +86,7 @@ function looksLikeBaseGameData(path, head) {
   const at = (offset, magic) => head.length >= offset + magic.length && magic.every((v, i) => head[offset + i] === v);
   return at(28, GC_MAGIC) || at(24, WII_MAGIC) || at(4, GBA_LOGO) || at(256, SEGA_MAGIC) || at(0, CD_SYNC) || DISC_CONTAINERS.some((magic) => at(0, magic));
 }
+var ISO9660_OFFSET = 32769;
 var N64_MAGICS = [
   { format: "z64", bytes: [128, 55, 18, 64] },
   { format: "v64", bytes: [55, 128, 64, 18] },
@@ -250,18 +253,12 @@ var BLOCKED_EXTS = /* @__PURE__ */ new Set([
   "rpm",
   "php",
   "phtml",
-  "py",
   "rb",
   "pl",
   "cgi",
   "asp",
   "aspx",
-  "jsp",
-  "zip",
-  "rar",
-  "7z",
-  "tar",
-  "tgz"
+  "jsp"
 ]);
 function nativeBuildPath(path) {
   return /(?:^|\/)[^/]+\.app\/Contents(?:\/|$)|\.(?:exe|dll|dmg|msi|pkg|app|so|dylib|appimage|deb|rpm)$/i.test(path);
@@ -330,7 +327,7 @@ var IAP_CENTS = [599, 1299, 2499, 5999, 12499];
 var IAP_PACKS = GOLD_PACKS.map((p, i) => ({ productId: `co.yougame.gold.${p.gold}`, gold: p.gold, cents: IAP_CENTS[i], webCents: p.cents }));
 var WEB_SAVING_PERCENT = Math.min(...IAP_PACKS.map((p) => Math.floor((1 - p.webCents / p.cents) * 100)));
 
-// ../../release-poll/web/node_modules/@opennextjs/cloudflare/dist/api/cloudflare-context.js
+// node_modules/@opennextjs/cloudflare/dist/api/cloudflare-context.js
 var cloudflareContextSymbol = Symbol.for("__cloudflare-context__");
 
 // src/lib/engine-servers.ts
@@ -344,12 +341,452 @@ var ENGINE_SIZES = {
 };
 var ROLLOUT_GRACE_SECONDS = 3 * 60 * 60;
 
+// server-only:react
+var cache = (fn) => fn;
+
+// src/lib/cosmetics.ts
+function parseCutoff(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(value)) return "";
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19) ? value : "";
+}
+
 // src/lib/flags.ts
 init_supabase();
 
 // src/lib/maintenance.mjs
 var MAINTENANCE_BACK_MS = 15 * 6e4;
 var MAINTENANCE_STALE_MS = 3 * 60 * 6e4;
+function isoTime(value) {
+  if (typeof value !== "string") return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!m || !Number.isFinite(Date.parse(value))) return false;
+  const [, y, month, day, hour, minute, second, zone] = m;
+  return +month >= 1 && +month <= 12 && +day >= 1 && +day <= new Date(Date.UTC(+y, +month, 0)).getUTCDate() && +hour < 24 && +minute < 60 && +second < 60 && (zone === "Z" || +zone.slice(1, 3) < 24 && +zone.slice(4) < 60);
+}
+function validateMaintenance(value, now = Date.now()) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = (
+    /** @type {Record<string, unknown>} */
+    value
+  );
+  if (typeof v.what !== "string" || !v.what.trim() || v.what.length > 200 || !isoTime(v.at) || !isoTime(v.posted) || typeof v.emergency !== "boolean" || v.back !== null && !isoTime(v.back)) return null;
+  const notice = (
+    /** @type {Maintenance} */
+    { what: v.what, at: v.at, posted: v.posted, emergency: v.emergency, back: v.back }
+  );
+  if (notice.back ? now - Date.parse(notice.back) > MAINTENANCE_BACK_MS : now - Date.parse(notice.at) > MAINTENANCE_STALE_MS) return null;
+  return notice;
+}
+
+// src/lib/flags.ts
+var FLAGS = ["memberships", "donations", "uploads", "comments", "multiplayer", "purchases", "payouts", "tips", "desktop", "servers", "engine_servers", "community"];
+var SETTINGS = [
+  "feedback_release_marking",
+  "feedback_repeat_metric",
+  "feedback_previews",
+  "feedback_window_recordings",
+  "feedback_recordings",
+  "feedback_browser",
+  "feedback_status",
+  "feedback_questions",
+  "feedback_attention",
+  "feedback_levels",
+  "feedback_trust",
+  "feedback_email",
+  "plus",
+  "staging_safety_mail",
+  "dictation",
+  "updates",
+  "match_recording",
+  "tourney_watch_open",
+  "native_replay_folder",
+  "recording_of_record",
+  "teen_tiers",
+  "safety_containment",
+  "native_online",
+  "native_net_decide",
+  "native_linux_own_udp",
+  "native_enforce",
+  "native_start_check",
+  "native_start_refuse",
+  "native_start_hold",
+  "feedback_sort",
+  "feedback_intro",
+  "feedback_split",
+  "account_replays",
+  "tournament_replays_private",
+  "tournament_replays_public",
+  "broadcasts",
+  "avatar_uploads",
+  "avatar_uploads_visible",
+  "app_hide_emulated",
+  "jam",
+  "orca_queue",
+  "orca_ranked",
+  "mu_doubles",
+  "orca_doubles",
+  "doubles_ranked",
+  "orca_packs",
+  "orca_direct",
+  "orca_direct_public",
+  "orca_online_admin_access_off",
+  "orca_slow_gate",
+  "ui_v2",
+  "crew",
+  "alpha",
+  "community_voice",
+  "ygbot",
+  "team_replies",
+  "catalog_auto",
+  "scan_after_publish",
+  "claims_auto",
+  "score_auto_review",
+  "alpha_default",
+  "crew_auto",
+  "crew_open_join",
+  "crew_brief_auto_approve",
+  "crew_brief_server",
+  "scan_vouch",
+  "open_source",
+  "github_sync",
+  "steering_propose",
+  "server_branches",
+  "native_branches",
+  "native_branch_online",
+  "native_team_online",
+  "slippi_login",
+  "theater",
+  "theater_orca",
+  "native_own_window",
+  "native_overlay",
+  "engines_auto",
+  "link_games",
+  "game_suggestions",
+  "newcomer_help",
+  "front_door",
+  "home_for_you",
+  "new_games_earn",
+  "agent_lines",
+  "early_notes",
+  "agent_bugs",
+  "home_story",
+  "friends_v2",
+  "games_feed",
+  "change_comments",
+  "line_votes",
+  "autofix_enabled",
+  "ingame_notify_only",
+  "ingame_controls_v2",
+  "agent_pickup",
+  "branch_autorebase",
+  "feedback_top_first",
+  "feedback_calls",
+  "upload_unreal",
+  "web_plugin",
+  "lobby_overlay",
+  "lobby_friends_only",
+  "verdict_without_point",
+  "tourney_sides",
+  "party_v1",
+  "cosmetics"
+];
+function parseAppOnlineFloor(value) {
+  const floor = {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return floor;
+  for (const os of ["windows", "macos", "linux"]) {
+    const v = value[os];
+    if (typeof v === "string" && /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,5}$/.test(v)) floor[os] = v;
+  }
+  return floor;
+}
+function parseStartGetProduct(value) {
+  return value === "mini" ? "mini" : "full";
+}
+var DEFAULTS = {
+  feedback_release_marking: false,
+  feedback_repeat_metric: false,
+  feedback_previews: false,
+  feedback_window_recordings: false,
+  feedback_recordings: false,
+  feedback_browser: false,
+  feedback_status: false,
+  feedback_questions: false,
+  feedback_attention: false,
+  feedback_levels: false,
+  feedback_trust: false,
+  feedback_email: false,
+  plus: false,
+  safety_agent_review: "off",
+  safety_agent_scope: ["threat", "self_harm"],
+  staging_safety_mail: false,
+  dictation: true,
+  updates: true,
+  match_recording: false,
+  tourney_watch_open: false,
+  native_replay_folder: false,
+  recording_of_record: false,
+  teen_tiers: true,
+  safety_containment: true,
+  native_online: true,
+  native_net_decide: true,
+  native_linux_own_udp: false,
+  native_enforce: false,
+  native_start_check: false,
+  native_start_refuse: false,
+  native_start_hold: false,
+  feedback_sort: false,
+  feedback_intro: false,
+  feedback_split: false,
+  account_replays: false,
+  tournament_replays_private: false,
+  tournament_replays_public: false,
+  broadcasts: false,
+  avatar_uploads: true,
+  avatar_uploads_visible: true,
+  avatar_public_base: "",
+  memberships: false,
+  donations: false,
+  uploads: true,
+  comments: true,
+  multiplayer: true,
+  purchases: true,
+  payouts: true,
+  tips: true,
+  desktop: true,
+  servers: true,
+  engine_servers: true,
+  community: true,
+  app_hide_emulated: true,
+  jam: false,
+  orca_queue: false,
+  orca_ranked: false,
+  mu_doubles: false,
+  mu_doubles_games: [],
+  native_friends_hold_games: [],
+  friends_unstable_games: [],
+  orca_doubles: false,
+  doubles_ranked: false,
+  orca_packs: false,
+  orca_packs_team: false,
+  orca_direct: true,
+  orca_direct_public: true,
+  orca_online_admin_access_off: false,
+  orca_slow_gate: false,
+  ui_v2: false,
+  alpha: false,
+  community_voice: false,
+  crew: false,
+  ygbot: false,
+  team_replies: false,
+  catalog_auto: false,
+  scan_after_publish: false,
+  claims_auto: false,
+  score_auto_review: false,
+  alpha_default: false,
+  crew_auto: false,
+  crew_open_join: false,
+  crew_brief_auto_approve: false,
+  crew_brief_server: false,
+  scan_vouch: false,
+  open_source: false,
+  github_sync: false,
+  upstream_sync: false,
+  steering_propose: false,
+  server_branches: true,
+  native_branches: false,
+  native_branch_online: true,
+  native_team_online: true,
+  slippi_login: false,
+  engines_auto: false,
+  link_games: false,
+  game_suggestions: false,
+  newcomer_help: false,
+  front_door: false,
+  home_for_you: false,
+  new_games_earn: false,
+  agent_lines: false,
+  banner: "",
+  early_adopter_cutoff: "",
+  matchmaking_pause: "",
+  ranked_pause: "",
+  app_online_floor: {},
+  start_get_product: "full",
+  maintenance: null,
+  theater: false,
+  theater_orca: false,
+  native_own_window: false,
+  native_overlay: false,
+  native_own_window_min_stars: null,
+  native_own_window_games: [],
+  early_notes: true,
+  agent_bugs: true,
+  home_story: false,
+  friends_v2: false,
+  games_feed: false,
+  change_comments: false,
+  line_votes: false,
+  autofix_enabled: false,
+  ingame_notify_only: false,
+  ingame_controls_v2: false,
+  agent_pickup: true,
+  branch_autorebase: true,
+  feedback_top_first: false,
+  feedback_calls: false,
+  upload_unreal: false,
+  web_plugin: false,
+  lobby_overlay: false,
+  lobby_friends_only: false,
+  verdict_without_point: false,
+  tourney_sides: false,
+  party_v1: false,
+  party_moves_games: [],
+  voice_two_groups: null,
+  cosmetics: false
+};
+var TTL_MS = 3e4;
+var RETRY_MS = 5e3;
+var cached = null;
+var lastGood = null;
+var goodReads = /* @__PURE__ */ new WeakSet();
+var failedReads = /* @__PURE__ */ new WeakSet();
+var flagsForRequest = cache(async (client) => {
+  if (cached && Date.now() - cached.at < (cached.ok ? TTL_MS : RETRY_MS)) return cached.flags;
+  if (cached && reading && Date.now() - reading.at < 1e4) return cached.flags;
+  const mine = reading = { at: Date.now() };
+  try {
+    return await readFlags(client).catch((e) => readFlags(() => {
+      throw e;
+    }));
+  } finally {
+    if (reading === mine) reading = null;
+  }
+});
+var reading = null;
+var UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function parseFriendsHoldGames(value) {
+  return Array.isArray(value) && value.every((v) => typeof v === "string" && UUID_RE.test(v)) ? value.map((v) => v.toLowerCase()) : [];
+}
+async function readFlags(client) {
+  const flags = { ...DEFAULTS };
+  let ok = false;
+  let miniFloor = null;
+  try {
+    const { data, error } = await client().from("site_settings").select("key,value");
+    if (error) throw new Error(error.message);
+    for (const row of data ?? []) {
+      if (row.key === "avatar_public_base") flags.avatar_public_base = typeof row.value === "string" ? row.value.trim().slice(0, 500) : "";
+      else if (row.key === "safety_agent_review") flags.safety_agent_review = typeof row.value === "string" && ["off", "shadow", "escalate_only", "on"].includes(row.value) ? row.value : "off";
+      else if (row.key === "safety_agent_scope") flags.safety_agent_scope = Array.isArray(row.value) && row.value.every((v) => typeof v === "string") ? [...row.value] : [...DEFAULTS.safety_agent_scope];
+      else if (row.key === "mu_doubles_games" || row.key === "native_own_window_games") flags[row.key] = Array.isArray(row.value) && row.value.every((v) => typeof v === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v)) ? row.value.map((v) => v.toLowerCase()) : [];
+      else if (row.key === "native_friends_hold_games") flags.native_friends_hold_games = parseFriendsHoldGames(row.value);
+      else if (row.key === "friends_unstable_games") flags.friends_unstable_games = parseFriendsHoldGames(row.value);
+      else if (row.key === "party_moves_games") flags.party_moves_games = parseFriendsHoldGames(row.value);
+      else if (row.key === "voice_two_groups") flags.voice_two_groups = typeof row.value === "boolean" ? row.value : null;
+      else if (row.key === "native_own_window_min_stars") flags.native_own_window_min_stars = Number.isSafeInteger(row.value) && row.value >= 0 ? row.value : null;
+      else if (row.key === "early_adopter_cutoff") flags.early_adopter_cutoff = parseCutoff(row.value);
+      else if (row.key === "banner") flags.banner = typeof row.value === "string" ? row.value.slice(0, 300) : "";
+      else if (row.key === "maintenance") flags.maintenance = validateMaintenance(row.value);
+      else if (row.key === "app_online_floor") flags.app_online_floor = parseAppOnlineFloor(row.value);
+      else if (row.key === "mini_online_floor") miniFloor = typeof row.value === "string" && /^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,5}$/.test(row.value) ? row.value : null;
+      else if (row.key === "start_get_product") flags.start_get_product = parseStartGetProduct(row.value);
+      else if (row.key === "matchmaking_pause" || row.key === "ranked_pause") flags[row.key] = typeof row.value === "string" ? row.value.trim().slice(0, 300) : "";
+      else if (row.key === "orca_packs") {
+        flags.orca_packs = row.value === true;
+        flags.orca_packs_team = row.value === "team";
+      } else if (row.key === "autofix_enabled" || row.key === "feedback_window_recordings" || row.key === "feedback_release_marking" || row.key === "feedback_repeat_metric" || row.key === "feedback_previews" || row.key === "feedback_recordings" || row.key === "feedback_browser" || row.key === "feedback_status" || row.key === "feedback_questions" || row.key === "feedback_attention" || row.key === "feedback_levels" || row.key === "feedback_trust" || row.key === "feedback_email" || row.key === "plus" || row.key === "staging_safety_mail" || row.key === "memberships" || row.key === "donations" || row.key === "cosmetics" || row.key === "tournament_replays_private" || row.key === "native_linux_own_udp" || row.key === "native_enforce" || row.key === "native_start_check" || row.key === "native_start_refuse" || row.key === "native_start_hold" || row.key === "match_recording" || row.key === "tourney_watch_open" || row.key === "native_replay_folder" || row.key === "recording_of_record" || row.key === "feedback_sort" || row.key === "feedback_intro" || row.key === "feedback_split" || row.key === "account_replays" || row.key === "tournament_replays_public" || row.key === "broadcasts" || row.key === "avatar_uploads" || row.key === "jam" || row.key === "orca_queue" || row.key === "orca_ranked" || row.key === "mu_doubles" || row.key === "orca_doubles" || row.key === "doubles_ranked" || row.key === "orca_online_admin_access_off" || row.key === "orca_slow_gate" || row.key === "ui_v2" || row.key === "alpha" || row.key === "community_voice" || row.key === "crew" || row.key === "ygbot" || row.key === "team_replies" || row.key === "catalog_auto" || row.key === "scan_after_publish" || row.key === "claims_auto" || row.key === "score_auto_review" || row.key === "alpha_default" || row.key === "crew_auto" || row.key === "crew_open_join" || row.key === "crew_brief_auto_approve" || row.key === "crew_brief_server" || row.key === "scan_vouch" || row.key === "open_source" || row.key === "github_sync" || row.key === "upstream_sync" || row.key === "steering_propose" || row.key === "native_branches" || row.key === "slippi_login" || row.key === "theater" || row.key === "theater_orca" || row.key === "native_own_window" || row.key === "native_overlay" || row.key === "engines_auto" || row.key === "link_games" || row.key === "game_suggestions" || row.key === "newcomer_help" || row.key === "front_door" || row.key === "home_for_you" || row.key === "new_games_earn" || row.key === "agent_lines" || row.key === "home_story" || row.key === "friends_v2" || row.key === "games_feed" || row.key === "change_comments" || row.key === "line_votes" || row.key === "ingame_notify_only" || row.key === "ingame_controls_v2" || row.key === "feedback_top_first" || row.key === "feedback_calls" || row.key === "upload_unreal" || row.key === "web_plugin" || row.key === "lobby_overlay" || row.key === "lobby_friends_only" || row.key === "verdict_without_point" || row.key === "tourney_sides" || row.key === "party_v1") flags[row.key] = row.value === true;
+      else if (FLAGS.includes(row.key)) flags[row.key] = row.value !== false;
+      else if (SETTINGS.includes(row.key)) flags[row.key] = row.value !== false;
+    }
+    if (miniFloor) flags.app_online_floor = { ...flags.app_online_floor, mini: miniFloor };
+    ok = true;
+  } catch (e) {
+    console.error("site_settings read failed:", e instanceof Error ? e.message : String(e));
+  }
+  if (ok) {
+    lastGood = flags;
+    goodReads.add(flags);
+  }
+  const kept = ok ? flags : {
+    ...lastGood ?? flags,
+    mu_doubles: false,
+    mu_doubles_games: [],
+    native_own_window: false,
+    native_overlay: false,
+    native_own_window_games: [],
+    native_own_window_min_stars: null,
+    feedback_release_marking: false,
+    feedback_repeat_metric: false,
+    feedback_previews: false,
+    feedback_window_recordings: false,
+    feedback_recordings: false,
+    feedback_browser: false,
+    feedback_status: false,
+    feedback_questions: false,
+    feedback_attention: false,
+    feedback_levels: false,
+    feedback_trust: false,
+    feedback_email: false,
+    safety_agent_review: "off",
+    safety_agent_scope: [...DEFAULTS.safety_agent_scope],
+    alpha: false,
+    plus: false,
+    memberships: false,
+    donations: false,
+    cosmetics: false,
+    community_voice: false,
+    broadcasts: false,
+    catalog_auto: false,
+    claims_auto: false,
+    scan_vouch: false,
+    open_source: false,
+    github_sync: false,
+    upstream_sync: false,
+    steering_propose: false,
+    native_branches: false,
+    slippi_login: false,
+    feedback_sort: false,
+    feedback_intro: false,
+    feedback_split: false,
+    account_replays: false,
+    match_recording: false,
+    tourney_watch_open: false,
+    native_replay_folder: false,
+    recording_of_record: false,
+    link_games: false,
+    game_suggestions: false,
+    newcomer_help: false,
+    front_door: false,
+    home_for_you: false,
+    new_games_earn: false,
+    agent_lines: false,
+    home_story: false,
+    friends_v2: false,
+    games_feed: false,
+    change_comments: false,
+    line_votes: false,
+    autofix_enabled: false,
+    ingame_notify_only: false,
+    ingame_controls_v2: false,
+    native_start_check: false,
+    native_start_refuse: false,
+    feedback_top_first: false,
+    feedback_calls: false,
+    upload_unreal: false,
+    web_plugin: false,
+    lobby_overlay: false,
+    lobby_friends_only: false,
+    verdict_without_point: false,
+    tourney_sides: false,
+    party_v1: false,
+    party_moves_games: [],
+    voice_two_groups: null,
+    start_get_product: "full"
+  };
+  if (!ok) failedReads.add(kept);
+  cached = { at: Date.now(), flags: kept, ok };
+  return kept;
+}
 
 // src/lib/server-files.ts
 var MAX_SERVER_FILES_BYTES = 2 * 1024 * 1024 * 1024;
@@ -406,6 +843,15 @@ var UI_DIRECT = new RegExp(
     String.raw`--yg-ui-`
   ].join("|")
 );
+
+// src/lib/archive-scan.ts
+var MAX_ZIP_DIRECTORY_BYTES = 8 * 1024 * 1024;
+var TAR_CHUNK = 64 * 1024;
+var NEED = ISO9660_OFFSET + 5;
+var INFLATE_STEP = 64 * 1024;
+var MAX_INFLATE_INPUT = 4 * INFLATE_STEP;
+var FEED_SLICE = 4 * 1024;
+var utf8 = new TextDecoder("utf-8");
 
 // src/lib/desktop-listing.ts
 function desktopFilesProblem(paths) {
@@ -623,6 +1069,38 @@ async function unpackZip(zipPath, dest) {
     await handle.close();
   }
 }
+function modesProblem(raw) {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 16) return "modes must contain 1 to 16 entries";
+  const ids = /* @__PURE__ */ new Set();
+  for (const m of raw) {
+    if (!m || typeof m !== "object" || Array.isArray(m)) return "each mode must be an object";
+    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby"].includes(k))) return "mode has an unknown field";
+    if (typeof m.id !== "string" || !/^[a-z0-9-]{1,32}$/.test(m.id)) return "mode id must be 1 to 32 lowercase letters, digits or hyphens";
+    if (ids.has(m.id)) return `duplicate mode id "${m.id}"`;
+    ids.add(m.id);
+    if (typeof m.players !== "number" || !Number.isInteger(m.players) || m.players < 2 || m.players > 8) return `mode "${m.id}" players must be an integer from 2 to 8`;
+    if (m.teams !== void 0 && (typeof m.teams !== "number" || !Number.isInteger(m.teams) || m.teams < 2 || m.players % m.teams !== 0)) return `mode "${m.id}" teams must be an integer of at least 2 that divides players`;
+    if (m.lobby !== void 0 && m.lobby !== "teams") return `mode "${m.id}" lobby must be "teams"`;
+  }
+  return null;
+}
+function compatibilityProblem(text) {
+  let o;
+  try {
+    o = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const yg = o && typeof o === "object" && !Array.isArray(o) ? o.yougame : null;
+  if (!yg || typeof yg !== "object" || Array.isArray(yg)) return null;
+  if (yg.compatibility !== void 0 && (typeof yg.compatibility !== "string" || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(yg.compatibility)))
+    return `yougame.json: "compatibility" must be 1 to 40 lowercase letters, digits, '.', '_' or '-' (e.g. "1" or "v2-netcode").`;
+  if (yg.modes !== void 0) {
+    const problem = modesProblem(yg.modes);
+    if (problem) return `yougame.json: ${problem} (sdk.md, Compatibility version).`;
+  }
+  return null;
+}
 async function prepareFiles(directory, scratch, opts = {}) {
   const paths = [];
   const target = await stat(directory);
@@ -658,7 +1136,12 @@ async function prepareFiles(directory, scratch, opts = {}) {
       local = join(scratch, `${files.length}.txt`);
       await writeFile(local, fixed);
     }
-    files.push({ path: stored, size: (await stat(local)).size, local });
+    const size = (await stat(local)).size;
+    if (stored === "yougame.json" && size <= 64 * 1024) {
+      const problem = compatibilityProblem(await readFile(local, "utf8"));
+      if (problem) throw new Error(problem);
+    }
+    files.push({ path: stored, size, local });
   }
   const checked = validateUploadFiles(files, { package: pkg });
   if ("error" in checked) throw new Error(checked.error);
@@ -819,7 +1302,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 export {
   DESKTOP_APP_MANIFEST,
   DESKTOP_APP_PAGE,
+  compatibilityProblem,
   isZipFile,
+  modesProblem,
   prepareDesktopFiles,
   prepareFiles,
   unpackZip,

@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
+import { Agent as HttpAgent, request as httpRequest } from "node:http";
+import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 
 // src/lib/unreal-layout.ts
 function safeParts(entry) {
@@ -210,7 +212,7 @@ async function listZip(file, maxEntries = 2e4, options = {}) {
     let compressed = cd.getUint32(pos + 20, true);
     let offset = cd.getUint32(pos + 42, true);
     const method = cd.getUint16(pos + 10, true);
-    if (cd.getUint16(pos + 8, true) & 1 || cd.getUint16(pos + 34, true) !== 0) throw notZip();
+    if (cd.getUint16(pos + 8, true) & 1 && !options.encrypted || cd.getUint16(pos + 34, true) !== 0) throw notZip();
     if (strict && ((cd.getUint16(pos + 8, true) & 8257) !== 0 || method !== 0 && method !== 8 || cd.getUint32(pos + 38, true) >>> 28 === 10 || offset >= cdOffset || compressed === 4294967295 || uncompressed === 4294967295))
       throw notZip();
     const nameLen = cd.getUint16(pos + 28, true);
@@ -497,9 +499,15 @@ var DISC_FILES_2_UA_TOKEN = "YouGameDiscFiles/2";
 var WRITABLE_COPY_UA_TOKEN = "YouGameWritableCopy/1";
 var PREPARE_UA_TOKEN = "YouGamePrepare/1";
 var STAGE_AT_EXE_UA_TOKEN = "YouGameStageAtExe/1";
+var GENERATED_UA_TOKEN = "YouGameGenerated/1";
+var FRIENDS_UA_TOKEN = "YouGameFriends/1";
+var ACCOUNT_HANDOVER_UA_TOKEN = "YouGameAccountHandover/1";
+var ONLINE_HOSTS_UA_TOKEN = "YouGameOnlineHosts/1";
 var LAUNCH_ENV_UA_TOKEN = "YouGameLaunchEnv/1";
 var BASE_COPY_UA_TOKEN = "YouGameBaseCopy/1";
 var NETPLAY_KEY_UA_TOKEN = "YouGameNetplayKey/1";
+var DECLARED_MODES_UA_TOKEN = "YouGameDeclaredModes/1";
+var DOLPHIN_PORTS_UA_TOKEN = "YouGameDolphinPorts/1";
 var MAX_EXTRA_DISCS = 4;
 var DISC_SLOT = /^[a-z][a-z0-9-]{0,15}$/;
 var MAX_DISC_FILES = 256;
@@ -512,8 +520,81 @@ function discSlot(slot) {
 function modPatchSiteOrigins(siteUrl) {
   return siteUrl === void 0 ? ["https://yougame.co", "https://staging.yougame.co"] : [siteUrl];
 }
+var NATIVE_ACCOUNTS = ["slippi"];
+function accountApiHost(api) {
+  if (typeof api !== "string") return null;
+  const m = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z0-9-]{2,63}))\/?$/.exec(api);
+  if (!m || m[1].length > 253 || !/^(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/.test(m[2])) return null;
+  return m[1];
+}
+function accountFileOk(file) {
+  if (typeof file !== "string" || file.length > 200 || !file.endsWith(".json")) return false;
+  const parts = file.split("/");
+  return parts.length <= 8 && parts.every((part) => /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/.test(part) && !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part));
+}
+function accountServiceProblem(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return 'account must be "slippi" or an object';
+  const a = v;
+  if (Object.keys(a).some((k) => k !== "service" && k !== "name" && k !== "api" && k !== "file")) return "account has an unknown field";
+  if (typeof a.service !== "string" || !/^[a-z0-9][a-z0-9.-]{0,63}$/.test(a.service) || NATIVE_ACCOUNTS.some((id) => id === a.service))
+    return "account.service must be 1 to 64 lowercase letters, digits, '.' or '-', and not a registered service";
+  if (typeof a.name !== "string" || a.name.trim() !== a.name || a.name.length < 1 || a.name.length > 40 || /[\p{C}\p{Zl}\p{Zp}]/u.test(a.name))
+    return "account.name must be 1 to 40 characters on one line";
+  if (accountApiHost(a.api) === null) return "account.api must be https://<host name>: lowercase, no path, port, user or IP address";
+  if (!accountFileOk(a.file)) return "account.file must be a relative .json path under {data}: no '..', absolute path or drive letter";
+  return null;
+}
+function modesProblem(raw) {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 16) return "modes must contain 1 to 16 entries";
+  const ids = /* @__PURE__ */ new Set();
+  for (const value of raw) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return "each mode must be an object";
+    const m = value;
+    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby"].includes(k))) return "mode has an unknown field";
+    if (typeof m.id !== "string" || !/^[a-z0-9-]{1,32}$/.test(m.id)) return "mode id must be 1 to 32 lowercase letters, digits or hyphens";
+    if (ids.has(m.id)) return `duplicate mode id "${m.id}"`;
+    ids.add(m.id);
+    if (typeof m.players !== "number" || !Number.isInteger(m.players) || m.players < 2 || m.players > 8) return `mode "${m.id}" players must be an integer from 2 to 8`;
+    if (m.teams !== void 0 && (typeof m.teams !== "number" || !Number.isInteger(m.teams) || m.teams < 2 || m.players % m.teams !== 0)) return `mode "${m.id}" teams must be an integer of at least 2 that divides players`;
+    if (m.lobby !== void 0 && m.lobby !== "teams") return `mode "${m.id}" lobby must be "teams"`;
+  }
+  return null;
+}
+var MAX_ONLINE_HOSTS = 8;
+var ONLINE_HOST = /^((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::([1-9][0-9]{0,4})(?:\/(udp|tcp))?)?$/;
+function onlineHostEntry(value) {
+  if (typeof value !== "string" || value.length > 270) return null;
+  const m = ONLINE_HOST.exec(value);
+  if (!m || m[1].length > 253) return null;
+  const port = m[2] ? Number(m[2]) : 443;
+  if (port > 65535) return null;
+  return { name: m[1], port, proto: m[3] === "udp" ? "udp" : "tcp" };
+}
+function onlineHostsProblem(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "online must be an object";
+  const o = raw;
+  if (Object.keys(o).some((k) => k !== "hosts" && k !== "p2p")) return "online has an unknown field";
+  if (!Array.isArray(o.hosts) || o.hosts.length < 1 || o.hosts.length > MAX_ONLINE_HOSTS) return `online.hosts must list 1 to ${MAX_ONLINE_HOSTS} hosts`;
+  const seen = /* @__PURE__ */ new Set();
+  for (const h of o.hosts) {
+    if (!onlineHostEntry(h)) return `online.hosts entry "${String(h).slice(0, 80)}" must be a lowercase DNS name, optionally :port (1 to 65535) and /udp or /tcp, never an IP address or a wildcard`;
+    if (seen.has(h)) return `online.hosts lists "${h}" twice`;
+    seen.add(h);
+  }
+  if (o.p2p !== void 0 && typeof o.p2p !== "boolean") return "online.p2p must be true or false";
+  return null;
+}
+function onlineHostsOf(raw) {
+  if (onlineHostsProblem(raw) !== null) return null;
+  const o = raw;
+  return { hosts: [...o.hosts], ...o.p2p === true ? { p2p: true } : {} };
+}
 function stagePath(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 260 && !value.includes("..") && /^[A-Za-z0-9 ._\/-]+$/.test(value) && value.split("/").every((part) => !!part.trim() && part !== "." && !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
+}
+var MAX_GENERATED = 8;
+function generatedPath(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 200 && /^[A-Za-z0-9 ._\/-]+$/.test(value) && value.split("/").every((part) => !!part.trim() && !part.startsWith(".") && !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
 }
 var ROM_STAGE_EXTENSIONS = {
   n64: [".z64"],
@@ -588,6 +669,68 @@ var ENV_RESERVED = /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|TEMP|TM
 var ENV_PLACEHOLDERS = /* @__PURE__ */ new Set(["build", "data", "disc", "rom"]);
 var KNOWN = /* @__PURE__ */ new Set(["build", "data", "disc", "base", "mod_file"]);
 var WINDOW_NAME = /^[A-Za-z0-9 ._:-]{1,64}$/;
+var FRIEND_VALUES = {
+  "session:id": /^[A-Za-z0-9_][A-Za-z0-9_-]{15,63}$/,
+  "session:host": /^[A-Za-z0-9.:\[\]][A-Za-z0-9.:\[\]-]{0,62}$/,
+  "session:port": /^(?:102[4-9]|10[3-9]\d|1[1-9]\d\d|[2-9]\d{3}|[1-5]\d{4}|6[0-4]\d{3}|65[0-4]\d\d|655[0-2]\d|6553[0-5])$/,
+  "player:name": /^[A-Za-z0-9_.][A-Za-z0-9 _.-]{0,19}$/
+};
+var FRIENDS_KEY_SEGMENT = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+var friendsPlaceholder = (v) => /^\{([a-z]+:[a-z]+)\}$/.exec(v)?.[1];
+var friendsLiteral = (v) => v.length <= 256 && !v.includes("{") && !/[\x00-\x1f\x7f]/.test(v);
+function dolphinPortsProblem(raw, writableCopy) {
+  const file = typeof raw === "string" ? /^\{(data|build)\}\/(.+)$/.exec(raw) : null;
+  if (!file || !stagePath(file[2]) || !file[2].toLowerCase().endsWith(".ini"))
+    return "dolphinPorts must be {data}/<path>.ini or {build}/<path>.ini, a plain relative path";
+  if (file[1] === "build" && !writableCopy) return "dolphinPorts in {build} needs writableCopy";
+  return null;
+}
+function friendsProblem(raw, writableCopy) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "friends must be an object with host and guest";
+  const f = raw;
+  if (Object.keys(f).sort().join(",") !== "guest,host") return "friends must be an object with host and guest";
+  for (const seat of ["host", "guest"]) {
+    const s = f[seat];
+    if (!s || typeof s !== "object" || Array.isArray(s) || !Object.keys(s).length || Object.keys(s).some((k) => k !== "args" && k !== "config"))
+      return `friends.${seat} must be an object with args, config or both`;
+    if (s.args !== void 0) {
+      if (!Array.isArray(s.args) || s.args.length > 16) return `friends.${seat}.args must be at most 16 strings`;
+      for (const a of s.args) {
+        if (typeof a !== "string" || !a) return `friends.${seat}.args must be at most 16 strings`;
+        const name = friendsPlaceholder(a);
+        if (name !== void 0 ? !Object.hasOwn(FRIEND_VALUES, name) : !friendsLiteral(a))
+          return `friends.${seat}.args: "${a.slice(0, 40)}" must be one of {${Object.keys(FRIEND_VALUES).join("}, {")}} or plain text without "{"`;
+      }
+    }
+    if (s.config !== void 0) {
+      const c = s.config;
+      if (!c || typeof c !== "object" || Array.isArray(c) || Object.keys(c).some((k) => !["file", "format", "set", "restore"].includes(k)))
+        return `friends.${seat}.config must be an object with file, format, set and restore`;
+      if (c.format !== "json") return `friends.${seat}.config.format must be "json"`;
+      const file = typeof c.file === "string" ? /^\{(data|build)\}\/(.+)$/.exec(c.file) : null;
+      if (!file || !stagePath(file[2]) || !file[2].toLowerCase().endsWith(".json"))
+        return `friends.${seat}.config.file must be {data}/<path>.json or {build}/<path>.json, a plain relative path`;
+      if (file[1] === "build" && !writableCopy) return `friends.${seat}.config.file in {build} needs writableCopy`;
+      const set = c.set;
+      if (!set || typeof set !== "object" || Array.isArray(set) || Object.keys(set).length < 1 || Object.keys(set).length > 16)
+        return `friends.${seat}.config.set must map 1 to 16 keys`;
+      const keys = Object.keys(set);
+      for (const k of keys) {
+        const parts = k.split(".");
+        if (parts.length > 8 || !parts.every((p) => FRIENDS_KEY_SEGMENT.test(p)))
+          return `friends.${seat}.config.set key "${k.slice(0, 80)}" must be 1 to 8 dot-separated names (a letter, then letters, digits or "_")`;
+        if (keys.some((o) => o !== k && o.startsWith(k + "."))) return `friends.${seat}.config.set keys "${k}" and its children cannot both be set`;
+        const v = set[k];
+        const name = typeof v === "string" ? friendsPlaceholder(v) : void 0;
+        const ok = typeof v === "boolean" || typeof v === "number" && Number.isFinite(v) || typeof v === "string" && (name !== void 0 ? Object.hasOwn(FRIEND_VALUES, name) : friendsLiteral(v));
+        if (!ok) return `friends.${seat}.config.set.${k} must be a number, true or false, plain text without "{", or a whole {value}`;
+      }
+      if (c.restore !== void 0 && (!Array.isArray(c.restore) || c.restore.length > 16 || !c.restore.every((k) => typeof k === "string" && keys.includes(k)) || new Set(c.restore).size !== c.restore.length))
+        return `friends.${seat}.config.restore must list keys of set, each once`;
+    }
+  }
+  return null;
+}
 function parseLaunchSpec(text, userAgent = "", siteUrl) {
   let raw;
   try {
@@ -598,11 +741,30 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: `${LAUNCH_SPEC_FILE} must be an object` };
   const o = raw;
   const nativeKnobs = userAgent.split(/\s+/).includes(NATIVE_KNOBS_UA_TOKEN);
-  for (const k of Object.keys(o)) if (!["version", "args", "disc", "modPatch", "embed", "controllers", "net", "memoryMb", "netplay_key", "update", ...userAgent.split(/\s+/).includes(DIRECT_UA_TOKEN) ? ["direct"] : [], ...userAgent.split(/\s+/).includes(STEAM_BASE_UA_TOKEN) ? ["base", "folders", "children"] : [], ...nativeKnobs ? ["wholeBuild", "appDlls"] : [], ...userAgent.split(/\s+/).includes(WRITABLE_COPY_UA_TOKEN) ? ["writableCopy"] : [], ...userAgent.split(/\s+/).includes(PREPARE_UA_TOKEN) ? ["prepare"] : [], ...userAgent.split(/\s+/).includes(STAGE_AT_EXE_UA_TOKEN) ? ["stageAt"] : [], ...userAgent.split(/\s+/).includes(LAUNCH_ENV_UA_TOKEN) ? ["env"] : [], ...userAgent.split(/\s+/).includes(BASE_COPY_UA_TOKEN) ? ["baseCopy"] : [], ...userAgent.split(/\s+/).includes(EXTERNAL_BUILD_UA_TOKEN) ? ["stage", "derived", "licence"] : userAgent.split(/\s+/).includes(HOSTED_ROM_UA_TOKEN) ? ["stage"] : [], ...userAgent.split(/\s+/).includes(MULTI_DISC_UA_TOKEN) ? ["discs"] : []].includes(k)) return { error: `unknown field "${k}"` };
+  for (const k of Object.keys(o)) if (!["version", "args", "disc", "modPatch", "embed", "controllers", "net", "memoryMb", "netplay_key", "compatibility", "update", "modes", "status", "account", ...userAgent.split(/\s+/).includes(DIRECT_UA_TOKEN) ? ["direct"] : [], ...userAgent.split(/\s+/).includes(STEAM_BASE_UA_TOKEN) ? ["base", "folders", "children"] : [], ...nativeKnobs ? ["wholeBuild", "appDlls"] : [], ...userAgent.split(/\s+/).includes(WRITABLE_COPY_UA_TOKEN) ? ["writableCopy"] : [], ...userAgent.split(/\s+/).includes(PREPARE_UA_TOKEN) ? ["prepare"] : [], ...userAgent.split(/\s+/).includes(STAGE_AT_EXE_UA_TOKEN) ? ["stageAt"] : [], ...userAgent.split(/\s+/).includes(LAUNCH_ENV_UA_TOKEN) ? ["env"] : [], ...userAgent.split(/\s+/).includes(BASE_COPY_UA_TOKEN) ? ["baseCopy"] : [], ...userAgent.split(/\s+/).includes(EXTERNAL_BUILD_UA_TOKEN) ? ["stage", "derived", "licence"] : userAgent.split(/\s+/).includes(HOSTED_ROM_UA_TOKEN) ? ["stage"] : [], ...userAgent.split(/\s+/).includes(MULTI_DISC_UA_TOKEN) ? ["discs"] : [], ...userAgent.split(/\s+/).includes(GENERATED_UA_TOKEN) ? ["generated"] : [], ...userAgent.split(/\s+/).includes(FRIENDS_UA_TOKEN) ? ["friends"] : [], ...userAgent.split(/\s+/).includes(ONLINE_HOSTS_UA_TOKEN) ? ["online"] : [], ...userAgent.split(/\s+/).includes(DOLPHIN_PORTS_UA_TOKEN) ? ["dolphinPorts"] : []].includes(k)) return { error: `unknown field "${k}"` };
   if (o.version !== 1) return { error: "version must be 1" };
   if (o.netplay_key !== void 0 && (typeof o.netplay_key !== "string" || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(o.netplay_key)))
     return { error: "netplay_key must be 1 to 40 lowercase letters, digits, '.', '_' or '-'" };
+  if (o.compatibility !== void 0 && (typeof o.compatibility !== "string" || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(o.compatibility)))
+    return { error: "compatibility must be 1 to 40 lowercase letters, digits, '.', '_' or '-'" };
+  if (o.compatibility !== void 0 && o.netplay_key !== void 0 && o.compatibility !== o.netplay_key)
+    return { error: '"compatibility" and "netplay_key" are both set and differ: keep one ("compatibility")' };
   if (o.update !== void 0 && o.update !== "required" && o.update !== "optional") return { error: 'update must be "required" or "optional"' };
+  if (o.modes !== void 0) {
+    const error = modesProblem(o.modes);
+    if (error) return { error };
+  }
+  if (o.status !== void 0) {
+    if (!o.status || typeof o.status !== "object" || Array.isArray(o.status)) return { error: "status must be an object" };
+    const status = o.status;
+    if (Object.keys(status).some((k) => k !== "experimental")) return { error: "status has an unknown field" };
+    if (status.experimental !== void 0 && typeof status.experimental !== "boolean") return { error: "status.experimental must be a boolean" };
+  }
+  if (o.account !== void 0 && !NATIVE_ACCOUNTS.some((id) => id === o.account)) {
+    if (!userAgent.split(/\s+/).includes(ACCOUNT_HANDOVER_UA_TOKEN) || !o.account || typeof o.account !== "object") return { error: "account must name a registered service (slippi)" };
+    const error = accountServiceProblem(o.account);
+    if (error) return { error };
+  }
   const args = o.args ?? [];
   if (!Array.isArray(args) || args.length > 64 || !args.every((a) => typeof a === "string" && a.length <= 1024 && !/[\0\r\n]/.test(a)))
     return { error: "args must be at most 64 strings of at most 1024 characters" };
@@ -746,6 +908,13 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
       env[k] = v;
     }
   }
+  if (o.generated !== void 0) {
+    const g = o.generated;
+    if (!Array.isArray(g) || g.length < 1 || g.length > MAX_GENERATED || !g.every(generatedPath))
+      return { error: `generated must be 1 to ${MAX_GENERATED} paths inside {data}: letters, digits, space, ".", "_" or "-" in each folder name, forward slashes, no leading "/" or ".", no ".." or empty segments, each at most 200 characters` };
+    const lower = g.map((p) => p.toLowerCase());
+    if (lower.some((p, i) => lower.some((q, j) => i !== j && (p === q || p.startsWith(q + "/"))))) return { error: "generated paths must not repeat or sit inside one another" };
+  }
   let prepare;
   if (o.prepare !== void 0) {
     if (o.writableCopy !== true) return { error: "prepare needs writableCopy" };
@@ -777,11 +946,24 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   if (o.net !== void 0 && o.net !== "internet" && o.net !== "yougame" && o.net !== "none") return { error: 'net must be "none", "yougame" or "internet"' };
   if (o.direct !== void 0 && o.direct !== true) return { error: "direct must be true" };
   if (o.direct === true && o.net !== "yougame") return { error: 'direct needs net "yougame"' };
+  if (o.friends !== void 0) {
+    const problem = friendsProblem(o.friends, o.writableCopy === true);
+    if (problem) return { error: problem };
+    if (o.net !== "internet") return { error: 'friends needs net "internet"' };
+  }
+  if (o.online !== void 0) {
+    const problem = onlineHostsProblem(o.online);
+    if (problem) return { error: problem };
+  }
+  if (o.dolphinPorts !== void 0) {
+    const problem = dolphinPortsProblem(o.dolphinPorts, o.writableCopy === true);
+    if (problem) return { error: problem };
+  }
   const memoryMb = o.memoryMb === void 0 ? 4096 : o.memoryMb;
   if (typeof memoryMb !== "number" || !Number.isInteger(memoryMb) || memoryMb < 512 || memoryMb > 16384) return { error: "memoryMb must be a whole number from 512 to 16384" };
-  return { spec: { args, disc, ...o.netplay_key !== void 0 || o.update !== void 0 ? { netplayMeta: true } : {}, ...o.derived !== void 0 ? { derived: o.derived } : {}, ...o.licence !== void 0 ? { licence: o.licence } : {}, ...o.stage !== void 0 ? { stage: o.stage } : {}, ...o.modPatch !== void 0 ? { modPatch: o.modPatch } : {}, base, ...o.folders !== void 0 ? { folders: o.folders } : {}, ...o.children !== void 0 ? { children: o.children } : {}, ...o.wholeBuild === true ? { wholeBuild: true } : {}, ...o.appDlls === true ? { appDlls: true } : {}, ...o.writableCopy === true ? { writableCopy: true } : {}, ...o.baseCopy === true ? { baseCopy: true } : {}, ...prepare ? { prepare } : {}, ...o.stageAt === "exe" ? { stageAt: "exe" } : {}, ...env ? { env } : {}, embed, controllers: o.controllers === "mirror" ? "mirror" : "none", net: o.net === "internet" || o.net === "yougame" ? o.net : "none", ...o.direct === true ? { direct: true } : {}, memoryMb, ...discs && Object.keys(discs).length ? { discs } : {}, ...discFileLists ? { discFileLists } : {} } };
+  return { spec: { args, disc, ...o.netplay_key !== void 0 || o.compatibility !== void 0 || o.update !== void 0 ? { netplayMeta: true } : {}, ...o.netplay_key !== void 0 ? { netplay_key: o.netplay_key } : {}, ...o.compatibility !== void 0 ? { compatibility: o.compatibility } : {}, ...o.update !== void 0 ? { update: o.update } : {}, ...o.modes !== void 0 ? { modes: o.modes } : {}, ...o.status !== void 0 ? { status: o.status } : {}, ...o.account !== void 0 ? { account: typeof o.account === "string" ? o.account : { service: o.account.service, name: o.account.name, api: o.account.api, file: o.account.file } } : {}, ...o.modes !== void 0 || o.status !== void 0 || o.account !== void 0 ? { declaredMeta: true } : {}, ...o.derived !== void 0 ? { derived: o.derived } : {}, ...o.licence !== void 0 ? { licence: o.licence } : {}, ...o.stage !== void 0 ? { stage: o.stage } : {}, ...o.modPatch !== void 0 ? { modPatch: o.modPatch } : {}, base, ...o.folders !== void 0 ? { folders: o.folders } : {}, ...o.children !== void 0 ? { children: o.children } : {}, ...o.wholeBuild === true ? { wholeBuild: true } : {}, ...o.appDlls === true ? { appDlls: true } : {}, ...o.writableCopy === true ? { writableCopy: true } : {}, ...o.baseCopy === true ? { baseCopy: true } : {}, ...prepare ? { prepare } : {}, ...o.stageAt === "exe" ? { stageAt: "exe" } : {}, ...env ? { env } : {}, ...o.generated !== void 0 ? { generated: [...o.generated] } : {}, embed, controllers: o.controllers === "mirror" ? "mirror" : "none", net: o.net === "internet" || o.net === "yougame" ? o.net : "none", ...o.direct === true ? { direct: true } : {}, memoryMb, ...discs && Object.keys(discs).length ? { discs } : {}, ...discFileLists ? { discFileLists } : {}, ...o.friends !== void 0 ? { friends: o.friends } : {}, ...o.online !== void 0 ? { online: onlineHostsOf(o.online) } : {}, ...o.dolphinPorts !== void 0 ? { dolphinPorts: o.dolphinPorts } : {} } };
 }
-var APP_PARSE_TOKENS = `${DIRECT_UA_TOKEN} ${STEAM_BASE_UA_TOKEN} ${NATIVE_KNOBS_UA_TOKEN} ${MOD_PATCH_7Z_UA_TOKEN} ${MOD_AUTHOR_PAGE_UA_TOKEN} ${EXTERNAL_BUILD_UA_TOKEN} ${EXTERNAL_MAC_UA_TOKEN} ${MULTI_DISC_UA_TOKEN} ${HOSTED_ROM_UA_TOKEN} ${DISC_FILES_UA_TOKEN} ${DISC_FILES_2_UA_TOKEN} ${OWN_COPY_STAGE_UA_TOKEN} ${ROM_STAGE_2_UA_TOKEN} ${WRITABLE_COPY_UA_TOKEN} ${PREPARE_UA_TOKEN} ${STAGE_AT_EXE_UA_TOKEN} ${LAUNCH_ENV_UA_TOKEN} ${BASE_COPY_UA_TOKEN} ${NETPLAY_KEY_UA_TOKEN}`;
+var APP_PARSE_TOKENS = `${DIRECT_UA_TOKEN} ${STEAM_BASE_UA_TOKEN} ${NATIVE_KNOBS_UA_TOKEN} ${MOD_PATCH_7Z_UA_TOKEN} ${MOD_AUTHOR_PAGE_UA_TOKEN} ${EXTERNAL_BUILD_UA_TOKEN} ${EXTERNAL_MAC_UA_TOKEN} ${MULTI_DISC_UA_TOKEN} ${HOSTED_ROM_UA_TOKEN} ${DISC_FILES_UA_TOKEN} ${DISC_FILES_2_UA_TOKEN} ${OWN_COPY_STAGE_UA_TOKEN} ${ROM_STAGE_2_UA_TOKEN} ${WRITABLE_COPY_UA_TOKEN} ${PREPARE_UA_TOKEN} ${STAGE_AT_EXE_UA_TOKEN} ${LAUNCH_ENV_UA_TOKEN} ${BASE_COPY_UA_TOKEN} ${NETPLAY_KEY_UA_TOKEN} ${DECLARED_MODES_UA_TOKEN} ${GENERATED_UA_TOKEN} ${FRIENDS_UA_TOKEN} ${ACCOUNT_HANDOVER_UA_TOKEN} ${ONLINE_HOSTS_UA_TOKEN} ${DOLPHIN_PORTS_UA_TOKEN}`;
 
 // src/lib/native-spec-check.ts
 function specNameFor(entry) {
@@ -950,6 +1132,29 @@ function formatSegments(segments) {
 }
 
 // scripts/upload-native.mjs
+var COMPATIBILITY_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+function nativeCompatibility(text, name = "yougame-native.json") {
+  let o;
+  try {
+    o = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!o || typeof o !== "object" || Array.isArray(o) || o.compatibility === void 0) return null;
+  if (typeof o.compatibility !== "string" || !COMPATIBILITY_RE.test(o.compatibility))
+    return { refuse: `${name}: "compatibility" must be 1 to 40 lowercase letters, digits, '.', '_' or '-' (e.g. "1" or "v2-netcode").` };
+  if (o.netplay_key !== void 0 && o.netplay_key !== o.compatibility)
+    return {
+      refuse: `${name} has "compatibility": ${JSON.stringify(o.compatibility)} and "netplay_key": ${JSON.stringify(o.netplay_key)}. They are one setting (netplay_key is the older name): keep one, or give both the same value.`
+    };
+  const out = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (k !== "compatibility") out[k] = v;
+    else if (o.netplay_key === void 0) out.netplay_key = v;
+  }
+  return { text: `${JSON.stringify(out, null, 2)}
+` };
+}
 var ARCHIVE_LITTER = /(^|\/)__MACOSX(\/|$)|(^|\/)\._[^/]*$/;
 var PARALLEL_PARTS = 4;
 var MAX_FOLDER_BYTES = 1024 ** 3;
@@ -958,14 +1163,14 @@ var FOLDER_LIMIT_MESSAGE = "Folder uploads allow at most 1 GB total and 1.5 GB p
 var TAR_RE = /\.(?:tar\.gz|tgz)$/i;
 var ARCHIVE_RE = /\.(?:zip|tar\.gz|tgz)$/i;
 var ARCHIVE_LIMIT_MESSAGE = "Converted or merged archives allow at most 1 GB of files in total and 1.5 GB per file. Zip the build yourself and pass one .zip instead.";
-async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new Map() } = {}) {
+async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new Map(), replace = /* @__PURE__ */ new Map() } = {}) {
   const rewrite = strip !== null || extra.size > 0;
   if (paths.length === 1 && !rewrite) {
     const [path] = paths, target = await lstat(path);
-    if (target.isFile() && /\.zip$/i.test(path))
+    if (target.isFile() && /\.zip$/i.test(path) && !replace.size)
       return { file: await openAsBlob(path), filename: basename(path) };
-    if (target.isDirectory()) return folderZip(path);
-    if (!target.isFile() || !TAR_RE.test(path))
+    if (target.isDirectory()) return folderZip(path, replace);
+    if (!target.isFile() || !ARCHIVE_RE.test(path))
       throw new Error("Pass a .zip, a .tar.gz or a built folder. For Unreal, use a Shipping build.");
   }
   for (const path of paths) {
@@ -992,7 +1197,8 @@ async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new M
     if (!safeSourcePath(name)) throw new Error(`Unsafe build path in ${from}: ${raw}`);
     return name;
   };
-  const add = (name, bytes, mode, from) => {
+  const add = (name, input, mode, from) => {
+    const bytes = replace.get(name) ?? input;
     room(name, bytes.length);
     filesIn++;
     const sha = createHash("sha256").update(bytes).digest("hex"), had = hashes.get(name);
@@ -1045,7 +1251,7 @@ async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new M
   const wrong = sums.length !== files.size ? "file count" : sums.find((f) => hashes.get(f.path) !== f.sha256)?.path ?? out.find((e) => !e.dir && modes.has(e.name) && (e.mode & 511) !== modes.get(e.name))?.name;
   if (wrong) throw new Error(`The converted zip doesn't match its inputs (${wrong}); nothing was uploaded.`);
   const executables = [...modes.values()].filter((mode) => mode & 73).length;
-  const parity = `${paths.length > 1 ? "Merged" : rewrite && !TAR_RE.test(paths[0]) ? "Rewrote" : "Converted"} ${paths.map((p) => basename(p)).join(" + ")} into one zip: ${filesIn} files in, ${sums.length} out${filesIn > sums.length ? ` (${filesIn - sums.length} identical in more than one input)` : ""}, every file's SHA-256 matched${executables ? `, ${executables} kept their exec bit` : ""}${strip !== null ? `; dropped the top folder ${strip}/` : ""}${extra.size ? `; added ${[...extra.keys()].join(", ")}` : ""}.`;
+  const parity = `${paths.length > 1 ? "Merged" : (rewrite || replace.size) && !TAR_RE.test(paths[0]) ? "Rewrote" : "Converted"} ${paths.map((p) => basename(p)).join(" + ")} into one zip: ${filesIn} files in, ${sums.length} out${filesIn > sums.length ? ` (${filesIn - sums.length} identical in more than one input)` : ""}, every file's SHA-256 matched${executables ? `, ${executables} kept their exec bit` : ""}${strip !== null ? `; dropped the top folder ${strip}/` : ""}${extra.size ? `; added ${[...extra.keys()].join(", ")}` : ""}${replace.size ? `; rewrote ${[...replace.keys()].join(", ")}` : ""}.`;
   return { file, filename: `${basename(paths[0]).replace(ARCHIVE_RE, "")}.zip`, parity };
 }
 function loneTopFolder(entries) {
@@ -1152,7 +1358,7 @@ function paxRecords(data, bad) {
   }
   return out;
 }
-async function folderZip(path) {
+async function folderZip(path, replace = /* @__PURE__ */ new Map()) {
   const files = /* @__PURE__ */ new Map();
   const paths = /* @__PURE__ */ new Map();
   let size = 22, total = 0;
@@ -1182,7 +1388,7 @@ async function folderZip(path) {
     const file = await openAsBlob(local);
     if (file.size !== bytes)
       throw new Error("The build folder changed. Zip the build first and try again.");
-    files.set(name, Buffer.from(await file.arrayBuffer()));
+    files.set(name, replace.get(name) ?? Buffer.from(await file.arrayBuffer()));
   }
   if (sourceZipSize(files) > 4294967295)
     throw new Error("Folder zip exceeds ZIP32; supply a .zip of at most 4 GB.");
@@ -1267,6 +1473,8 @@ async function uploadNative(input, {
   site = process.env.YOUGAME_URL || "https://yougame.co",
   token = teamBranch !== void 0 ? process.env.YOUGAME_API_KEY || process.env.YOUGAME_NATIVE_TOKEN : process.env.YOUGAME_NATIVE_TOKEN,
   fetch: request = fetch,
+  // The 64 MB part PUTs; only fetch's default changes (a caller's own fetch sends them too).
+  putPart = request === fetch ? putOverHttp1 : request,
   sleep = delay,
   warn = (message) => console.warn(message),
   log = (message) => console.log(message)
@@ -1344,8 +1552,6 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     entries = await listZip(file, 2e4, { requireComplete: true, locators: true });
     spec = entries.find((e) => !e.dir && e.name === specName);
   }
-  if (parity) log(parity);
-  if (carried) log(carried);
   if (file.size < 1024 || file.size > 4 * 1024 ** 3)
     throw new Error("Desktop build zips must be between 1 KB and 4 GB.");
   if (!spec && platform === "linux" && teamBranch === void 0)
@@ -1353,10 +1559,27 @@ ${note.trim()}`.slice(0, 2e3) : carried;
       `Add ${specName} beside ${entry} so the app can run it in its Linux sandbox, e.g. {"version": 1, "net": "internet"} (sdk.md lists every key), then run this again.`
     );
   if (spec) {
-    const text = await readZipEntry(file, spec, 64 * 1024).then(
+    let text = await readZipEntry(file, spec, 64 * 1024).then(
       (bytes) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes),
       () => null
     );
+    const compatibility = text === null ? null : nativeCompatibility(text, specName);
+    if (compatibility && "refuse" in compatibility) throw new Error(compatibility.refuse);
+    if (compatibility) {
+      const replace = /* @__PURE__ */ new Map([[specName, Buffer.from(compatibility.text)]]);
+      try {
+        ({ file, filename, parity } = await archive(inputs, { strip, add: added, replace }));
+      } catch (error) {
+        if (error.message !== ARCHIVE_LIMIT_MESSAGE) throw error;
+        throw new Error(
+          `${specName}: this build is too big to rename "compatibility" on the way up; write it as "netplay_key" (the name current apps read) and run this again.`
+        );
+      }
+      entries = await listZip(file, 2e4, { requireComplete: true, locators: true });
+      spec = entries.find((e) => !e.dir && e.name === specName);
+      text = compatibility.text;
+      log(`${specName}: "compatibility" sent as "netplay_key" (the name current apps read).`);
+    }
     const checked = text === null ? {
       warnings: [
         `Warning: could not check ${specName}: it is not a readable file of at most 64 KB.`
@@ -1365,21 +1588,40 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     if ("refuse" in checked) throw new Error(checked.refuse);
     for (const warning of checked.warnings) warn(warning);
   }
+  if (parity) log(parity);
+  if (carried) log(carried);
   const filesPending = manifest ? fileManifest(file, entries).catch((error) => {
     warn(`Warning: no per-file manifest for this build (${error.message}); it uploads without one.`);
     return null;
   }) : Promise.resolve(null);
   const headers = { authorization: `Bearer ${token}` };
-  async function json(route, body) {
-    const response = await request(new URL(`/api/native/upload/${route}`, base), {
-      method: "POST",
-      headers: { ...headers, "content-type": "application/json" },
-      body: JSON.stringify(body),
-      redirect: "error"
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
-    return result;
+  async function json(route, body, { retry = false } = {}) {
+    let dropped = null;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await request(new URL(`/api/native/upload/${route}`, base), {
+          method: "POST",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify(body),
+          redirect: "error"
+        });
+        const result = await response.json();
+        if (!response.ok) {
+          if (dropped && (response.status === 409 || response.status === 401))
+            throw new Error(
+              `The connection dropped while the site was finishing this upload (${errorText(dropped)}), and it now reports the upload closed or its connection ended, so it most likely finished. Check the game's builds (my_games, or Manage \u2192 Desktop builds) before uploading again.`
+            );
+          throw new Error(result.error || `HTTP ${response.status}`);
+        }
+        return result;
+      } catch (error) {
+        if (!(error instanceof TypeError)) throw error;
+        if (!retry || attempt === 3) throw new Error(`The "${route}" request failed: ${errorText(error)}`);
+        dropped = error;
+        warn(`The connection dropped on "${route}" (${errorText(error)}); trying again.`);
+        await sleep(attempt * 1e3);
+      }
+    }
   }
   const sourceOptional = teamBranch === void 0;
   let sourceResult = null;
@@ -1466,7 +1708,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
       for (let attempt = 1; ; attempt++) {
         try {
           const send = reused ?? { url, body: bytes };
-          const response = await request(send.url, {
+          const response = await putPart(send.url, {
             method: "PUT",
             headers: {
               ...headers,
@@ -1494,12 +1736,15 @@ ${note.trim()}`.slice(0, 2e3) : carried;
           }
           return { partNumber: part, etag: result.etag };
         } catch (error) {
+          const which = `Part ${part} of ${count}${object ? ` (${object} archive)` : ""}`;
           if (reused) {
+            warn(`${which}: the send that reuses the earlier build failed (${errorText(error)}); sending its bytes in full.`);
             reused = null;
             attempt--;
             continue;
           }
-          if (attempt === 3) throw error;
+          if (attempt === 3) throw new Error(`${which} failed 3 times: ${errorText(error)}`);
+          warn(`${which}: try ${attempt} of 3 failed (${errorText(error)}); trying again.`);
           await sleep(attempt * 1e3);
         }
       }
@@ -1533,19 +1778,23 @@ ${note.trim()}`.slice(0, 2e3) : carried;
         sourceUpload = { uploadId: start.sourceUploadId, ...await uploadParts(sourceFile, start.sourceUploadId, "source") };
       } catch (error) {
         if (!sourceOptional) throw error;
-        warn(`The source archive didn't upload (${error.message}); completing the build without it.`);
+        warn(`The source archive didn't upload (${errorText(error)}); completing the build without it.`);
         sourceResult = { state: "skipped", reason: "upload_failed" };
       }
     }
     const files = await filesPending;
-    const result = await json("complete", {
-      build: start.build.id,
-      uploadId: start.uploadId,
-      parts,
-      sha256,
-      ...sourceUpload ? { source: sourceUpload } : {},
-      ...files ? { files } : {}
-    });
+    const result = await json(
+      "complete",
+      {
+        build: start.build.id,
+        uploadId: start.uploadId,
+        parts,
+        sha256,
+        ...sourceUpload ? { source: sourceUpload } : {},
+        ...files ? { files } : {}
+      },
+      { retry: true }
+    );
     const who = typeof start.note === "string" ? `. ${start.note}` : "";
     const used = result.build?.version ?? start.build?.version;
     const noReuse = from !== void 0 && !fromRefused && !reusedBytes ? !Array.isArray(listing?.entries) ? "the site didn't list its files this time" : planned ? "the site didn't copy them this time" : big ? `none of this zip's files of ${byteSize(REUSE_MIN_ENTRY)} or more is unchanged from it` : `every file in this zip is under ${byteSize(REUSE_MIN_ENTRY)}, too small to copy` : null;
@@ -1567,10 +1816,45 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     Object.defineProperty(done, "summary", { value: summary });
     return done;
   } catch (error) {
-    await json("abort", { build: start.build?.id, uploadId: start.uploadId }).catch(() => {
+    await json("abort", { build: start.build?.id, uploadId: start.uploadId }, { retry: true }).catch(() => {
     });
     throw error;
   }
+}
+function errorText(error) {
+  const parts = [];
+  for (let e = error, depth = 0; e && depth < 4; e = e.cause, depth++) {
+    const text = [typeof e.code === "string" ? e.code : "", typeof e.message === "string" ? e.message : String(e)].filter(Boolean).join(": ");
+    if (text && !parts.includes(text)) parts.push(text);
+  }
+  return parts.join(" <- ") || String(error);
+}
+var http1Agents = { "http:": null, "https:": null };
+function putOverHttp1(url, { method = "PUT", headers = {}, body } = {}) {
+  const target = new URL(url);
+  const secure = target.protocol === "https:";
+  const agent = http1Agents[target.protocol] ??= new (secure ? HttpsAgent : HttpAgent)({ keepAlive: true, maxSockets: PARALLEL_PARTS });
+  return new Promise((resolveResponse, reject) => {
+    const failed = (cause) => reject(new TypeError("fetch failed", { cause }));
+    const req = (secure ? httpsRequest : httpRequest)(target, { method, headers, agent }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("error", failed);
+      res.on("aborted", () => failed(new Error("The site closed the connection mid-answer.")));
+      res.on("end", () => {
+        const status = res.statusCode ?? 0;
+        if (status >= 300 && status < 400) return failed(new Error(`Unexpected redirect (HTTP ${status}).`));
+        const empty = status === 204 || status === 304;
+        try {
+          resolveResponse(new Response(empty ? null : Buffer.concat(chunks), { status, headers: { "content-type": String(res.headers["content-type"] ?? "") } }));
+        } catch (error) {
+          failed(error);
+        }
+      });
+    });
+    req.on("error", failed);
+    req.end(body);
+  });
 }
 function byteSize(bytes) {
   if (bytes < 1024) return `${bytes} bytes`;
@@ -1636,15 +1920,18 @@ A test build's title and note say in plain words what changes and what to test, 
       );
     console.log(result.summary);
   } catch (error) {
-    console.error(error.message);
+    console.error(errorText(error));
     process.exitCode = 1;
   }
 }
 export {
   byteSize,
+  errorText,
   fileManifest,
   hintedEntry,
   loneTopFolder,
+  nativeCompatibility,
+  putOverHttp1,
   sendInOrder,
   tarEntries,
   uploadNative
