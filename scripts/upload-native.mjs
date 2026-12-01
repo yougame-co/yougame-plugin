@@ -544,19 +544,37 @@ function accountServiceProblem(v) {
   if (!accountFileOk(a.file)) return "account.file must be a relative .json path under {data}: no '..', absolute path or drive letter";
   return null;
 }
+function rankedProblem(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "ranked must be a plain object of at most 4096 JSON bytes";
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== null && Object.getPrototypeOf(proto) !== null) return "ranked must be a plain object of at most 4096 JSON bytes";
+  try {
+    if (new TextEncoder().encode(JSON.stringify(raw)).length <= 4096) return null;
+  } catch {
+  }
+  return "ranked must be a plain object of at most 4096 JSON bytes";
+}
 function modesProblem(raw) {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 16) return "modes must contain 1 to 16 entries";
   const ids = /* @__PURE__ */ new Set();
   for (const value of raw) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return "each mode must be an object";
     const m = value;
-    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby"].includes(k))) return "mode has an unknown field";
+    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby", "seatsPerComputer", "gameSeats", "startAfter", "rated", "ranked"].includes(k))) return "mode has an unknown field";
     if (typeof m.id !== "string" || !/^[a-z0-9-]{1,32}$/.test(m.id)) return "mode id must be 1 to 32 lowercase letters, digits or hyphens";
     if (ids.has(m.id)) return `duplicate mode id "${m.id}"`;
     ids.add(m.id);
     if (typeof m.players !== "number" || !Number.isInteger(m.players) || m.players < 2 || m.players > 8) return `mode "${m.id}" players must be an integer from 2 to 8`;
     if (m.teams !== void 0 && (typeof m.teams !== "number" || !Number.isInteger(m.teams) || m.teams < 2 || m.players % m.teams !== 0)) return `mode "${m.id}" teams must be an integer of at least 2 that divides players`;
     if (m.lobby !== void 0 && m.lobby !== "teams") return `mode "${m.id}" lobby must be "teams"`;
+    if (m.seatsPerComputer !== void 0 && (typeof m.seatsPerComputer !== "number" || !Number.isInteger(m.seatsPerComputer) || m.seatsPerComputer < 1 || m.seatsPerComputer > m.players)) return `mode "${m.id}" seatsPerComputer must be an integer from 1 to its players`;
+    if (m.gameSeats !== void 0 && (typeof m.gameSeats !== "number" || !Number.isInteger(m.gameSeats) || m.gameSeats < 0 || m.gameSeats > m.players)) return `mode "${m.id}" gameSeats must be an integer from 0 to its players`;
+    if (m.startAfter !== void 0 && (typeof m.startAfter !== "number" || !Number.isInteger(m.startAfter) || m.startAfter < 0 || m.startAfter > 600)) return `mode "${m.id}" startAfter must be a whole number of seconds from 0 to 600`;
+    if (m.rated !== void 0 && typeof m.rated !== "boolean") return `mode "${m.id}" rated must be true or false`;
+    if (m.ranked !== void 0) {
+      const error = rankedProblem(m.ranked);
+      if (error) return error;
+    }
   }
   return null;
 }
@@ -741,7 +759,7 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: `${LAUNCH_SPEC_FILE} must be an object` };
   const o = raw;
   const nativeKnobs = userAgent.split(/\s+/).includes(NATIVE_KNOBS_UA_TOKEN);
-  for (const k of Object.keys(o)) if (!["version", "args", "disc", "modPatch", "embed", "controllers", "net", "memoryMb", "netplay_key", "compatibility", "update", "modes", "status", "account", ...userAgent.split(/\s+/).includes(DIRECT_UA_TOKEN) ? ["direct"] : [], ...userAgent.split(/\s+/).includes(STEAM_BASE_UA_TOKEN) ? ["base", "folders", "children"] : [], ...nativeKnobs ? ["wholeBuild", "appDlls"] : [], ...userAgent.split(/\s+/).includes(WRITABLE_COPY_UA_TOKEN) ? ["writableCopy"] : [], ...userAgent.split(/\s+/).includes(PREPARE_UA_TOKEN) ? ["prepare"] : [], ...userAgent.split(/\s+/).includes(STAGE_AT_EXE_UA_TOKEN) ? ["stageAt"] : [], ...userAgent.split(/\s+/).includes(LAUNCH_ENV_UA_TOKEN) ? ["env"] : [], ...userAgent.split(/\s+/).includes(BASE_COPY_UA_TOKEN) ? ["baseCopy"] : [], ...userAgent.split(/\s+/).includes(EXTERNAL_BUILD_UA_TOKEN) ? ["stage", "derived", "licence"] : userAgent.split(/\s+/).includes(HOSTED_ROM_UA_TOKEN) ? ["stage"] : [], ...userAgent.split(/\s+/).includes(MULTI_DISC_UA_TOKEN) ? ["discs"] : [], ...userAgent.split(/\s+/).includes(GENERATED_UA_TOKEN) ? ["generated"] : [], ...userAgent.split(/\s+/).includes(FRIENDS_UA_TOKEN) ? ["friends"] : [], ...userAgent.split(/\s+/).includes(ONLINE_HOSTS_UA_TOKEN) ? ["online"] : [], ...userAgent.split(/\s+/).includes(DOLPHIN_PORTS_UA_TOKEN) ? ["dolphinPorts"] : []].includes(k)) return { error: `unknown field "${k}"` };
+  for (const k of Object.keys(o)) if (!["version", "args", "disc", "modPatch", "embed", "controllers", "net", "memoryMb", "netplay_key", "compatibility", "update", "modes", "status", "account", "ranked", ...userAgent.split(/\s+/).includes(DIRECT_UA_TOKEN) ? ["direct"] : [], ...userAgent.split(/\s+/).includes(STEAM_BASE_UA_TOKEN) ? ["base", "folders", "children"] : [], ...nativeKnobs ? ["wholeBuild", "appDlls"] : [], ...userAgent.split(/\s+/).includes(WRITABLE_COPY_UA_TOKEN) ? ["writableCopy"] : [], ...userAgent.split(/\s+/).includes(PREPARE_UA_TOKEN) ? ["prepare"] : [], ...userAgent.split(/\s+/).includes(STAGE_AT_EXE_UA_TOKEN) ? ["stageAt"] : [], ...userAgent.split(/\s+/).includes(LAUNCH_ENV_UA_TOKEN) ? ["env"] : [], ...userAgent.split(/\s+/).includes(BASE_COPY_UA_TOKEN) ? ["baseCopy"] : [], ...userAgent.split(/\s+/).includes(EXTERNAL_BUILD_UA_TOKEN) ? ["stage", "derived", "licence"] : userAgent.split(/\s+/).includes(HOSTED_ROM_UA_TOKEN) ? ["stage"] : [], ...userAgent.split(/\s+/).includes(MULTI_DISC_UA_TOKEN) ? ["discs"] : [], ...userAgent.split(/\s+/).includes(GENERATED_UA_TOKEN) ? ["generated"] : [], ...userAgent.split(/\s+/).includes(FRIENDS_UA_TOKEN) ? ["friends"] : [], ...userAgent.split(/\s+/).includes(ONLINE_HOSTS_UA_TOKEN) ? ["online"] : [], ...userAgent.split(/\s+/).includes(DOLPHIN_PORTS_UA_TOKEN) ? ["dolphinPorts"] : []].includes(k)) return { error: `unknown field "${k}"` };
   if (o.version !== 1) return { error: "version must be 1" };
   if (o.netplay_key !== void 0 && (typeof o.netplay_key !== "string" || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(o.netplay_key)))
     return { error: "netplay_key must be 1 to 40 lowercase letters, digits, '.', '_' or '-'" };
@@ -750,6 +768,10 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   if (o.compatibility !== void 0 && o.netplay_key !== void 0 && o.compatibility !== o.netplay_key)
     return { error: '"compatibility" and "netplay_key" are both set and differ: keep one ("compatibility")' };
   if (o.update !== void 0 && o.update !== "required" && o.update !== "optional") return { error: 'update must be "required" or "optional"' };
+  if (o.ranked !== void 0) {
+    const error = rankedProblem(o.ranked);
+    if (error) return { error };
+  }
   if (o.modes !== void 0) {
     const error = modesProblem(o.modes);
     if (error) return { error };
@@ -961,7 +983,7 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   }
   const memoryMb = o.memoryMb === void 0 ? 4096 : o.memoryMb;
   if (typeof memoryMb !== "number" || !Number.isInteger(memoryMb) || memoryMb < 512 || memoryMb > 16384) return { error: "memoryMb must be a whole number from 512 to 16384" };
-  return { spec: { args, disc, ...o.netplay_key !== void 0 || o.compatibility !== void 0 || o.update !== void 0 ? { netplayMeta: true } : {}, ...o.netplay_key !== void 0 ? { netplay_key: o.netplay_key } : {}, ...o.compatibility !== void 0 ? { compatibility: o.compatibility } : {}, ...o.update !== void 0 ? { update: o.update } : {}, ...o.modes !== void 0 ? { modes: o.modes } : {}, ...o.status !== void 0 ? { status: o.status } : {}, ...o.account !== void 0 ? { account: typeof o.account === "string" ? o.account : { service: o.account.service, name: o.account.name, api: o.account.api, file: o.account.file } } : {}, ...o.modes !== void 0 || o.status !== void 0 || o.account !== void 0 ? { declaredMeta: true } : {}, ...o.derived !== void 0 ? { derived: o.derived } : {}, ...o.licence !== void 0 ? { licence: o.licence } : {}, ...o.stage !== void 0 ? { stage: o.stage } : {}, ...o.modPatch !== void 0 ? { modPatch: o.modPatch } : {}, base, ...o.folders !== void 0 ? { folders: o.folders } : {}, ...o.children !== void 0 ? { children: o.children } : {}, ...o.wholeBuild === true ? { wholeBuild: true } : {}, ...o.appDlls === true ? { appDlls: true } : {}, ...o.writableCopy === true ? { writableCopy: true } : {}, ...o.baseCopy === true ? { baseCopy: true } : {}, ...prepare ? { prepare } : {}, ...o.stageAt === "exe" ? { stageAt: "exe" } : {}, ...env ? { env } : {}, ...o.generated !== void 0 ? { generated: [...o.generated] } : {}, embed, controllers: o.controllers === "mirror" ? "mirror" : "none", net: o.net === "internet" || o.net === "yougame" ? o.net : "none", ...o.direct === true ? { direct: true } : {}, memoryMb, ...discs && Object.keys(discs).length ? { discs } : {}, ...discFileLists ? { discFileLists } : {}, ...o.friends !== void 0 ? { friends: o.friends } : {}, ...o.online !== void 0 ? { online: onlineHostsOf(o.online) } : {}, ...o.dolphinPorts !== void 0 ? { dolphinPorts: o.dolphinPorts } : {} } };
+  return { spec: { args, disc, ...o.netplay_key !== void 0 || o.compatibility !== void 0 || o.update !== void 0 ? { netplayMeta: true } : {}, ...o.netplay_key !== void 0 ? { netplay_key: o.netplay_key } : {}, ...o.compatibility !== void 0 ? { compatibility: o.compatibility } : {}, ...o.update !== void 0 ? { update: o.update } : {}, ...o.ranked !== void 0 ? { ranked: o.ranked } : {}, ...o.modes !== void 0 ? { modes: o.modes } : {}, ...o.status !== void 0 ? { status: o.status } : {}, ...o.account !== void 0 ? { account: typeof o.account === "string" ? o.account : { service: o.account.service, name: o.account.name, api: o.account.api, file: o.account.file } } : {}, ...o.modes !== void 0 || o.status !== void 0 || o.account !== void 0 ? { declaredMeta: true } : {}, ...o.derived !== void 0 ? { derived: o.derived } : {}, ...o.licence !== void 0 ? { licence: o.licence } : {}, ...o.stage !== void 0 ? { stage: o.stage } : {}, ...o.modPatch !== void 0 ? { modPatch: o.modPatch } : {}, base, ...o.folders !== void 0 ? { folders: o.folders } : {}, ...o.children !== void 0 ? { children: o.children } : {}, ...o.wholeBuild === true ? { wholeBuild: true } : {}, ...o.appDlls === true ? { appDlls: true } : {}, ...o.writableCopy === true ? { writableCopy: true } : {}, ...o.baseCopy === true ? { baseCopy: true } : {}, ...prepare ? { prepare } : {}, ...o.stageAt === "exe" ? { stageAt: "exe" } : {}, ...env ? { env } : {}, ...o.generated !== void 0 ? { generated: [...o.generated] } : {}, embed, controllers: o.controllers === "mirror" ? "mirror" : "none", net: o.net === "internet" || o.net === "yougame" ? o.net : "none", ...o.direct === true ? { direct: true } : {}, memoryMb, ...discs && Object.keys(discs).length ? { discs } : {}, ...discFileLists ? { discFileLists } : {}, ...o.friends !== void 0 ? { friends: o.friends } : {}, ...o.online !== void 0 ? { online: onlineHostsOf(o.online) } : {}, ...o.dolphinPorts !== void 0 ? { dolphinPorts: o.dolphinPorts } : {} } };
 }
 var APP_PARSE_TOKENS = `${DIRECT_UA_TOKEN} ${STEAM_BASE_UA_TOKEN} ${NATIVE_KNOBS_UA_TOKEN} ${MOD_PATCH_7Z_UA_TOKEN} ${MOD_AUTHOR_PAGE_UA_TOKEN} ${EXTERNAL_BUILD_UA_TOKEN} ${EXTERNAL_MAC_UA_TOKEN} ${MULTI_DISC_UA_TOKEN} ${HOSTED_ROM_UA_TOKEN} ${DISC_FILES_UA_TOKEN} ${DISC_FILES_2_UA_TOKEN} ${OWN_COPY_STAGE_UA_TOKEN} ${ROM_STAGE_2_UA_TOKEN} ${WRITABLE_COPY_UA_TOKEN} ${PREPARE_UA_TOKEN} ${STAGE_AT_EXE_UA_TOKEN} ${LAUNCH_ENV_UA_TOKEN} ${BASE_COPY_UA_TOKEN} ${NETPLAY_KEY_UA_TOKEN} ${DECLARED_MODES_UA_TOKEN} ${GENERATED_UA_TOKEN} ${FRIENDS_UA_TOKEN} ${ACCOUNT_HANDOVER_UA_TOKEN} ${ONLINE_HOSTS_UA_TOKEN} ${DOLPHIN_PORTS_UA_TOKEN}`;
 
@@ -1930,6 +1952,7 @@ export {
   fileManifest,
   hintedEntry,
   loneTopFolder,
+  modesProblem,
   nativeCompatibility,
   putOverHttp1,
   sendInOrder,

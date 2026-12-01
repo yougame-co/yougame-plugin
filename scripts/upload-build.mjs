@@ -26,7 +26,7 @@ import * as zlib from "node:zlib";
 var APP_SCHEME = process.env.NEXT_PUBLIC_SITE_URL === "https://staging.yougame.co" ? "yougame-staging" : "yougame";
 
 // src/lib/orca.ts
-var ORCA_LINEAGE = Object.freeze({ "0.3.51": "0.3.44", "0.3.940": "0.3.110", "0.3.950": "0.3.110", "0.3.970": "0.3.110", "0.3.980": "0.3.110", "0.3.990": "0.3.110", "0.3.991": "0.3.110", "0.3.992": "0.3.110", "0.3.995": "0.3.110" });
+var ORCA_LINEAGE = Object.freeze({ "0.3.51": "0.3.44", "0.3.940": "0.3.110", "0.3.950": "0.3.110", "0.3.970": "0.3.110", "0.3.980": "0.3.110", "0.3.990": "0.3.110", "0.3.991": "0.3.110", "0.3.992": "0.3.110", "0.3.995": "0.3.110", "0.3.996": "0.3.110", "0.3.997": "0.3.110", "0.3.998": "0.3.110", "0.3.1000": "0.3.110", "0.3.1001": "0.3.110", "0.3.1002": "0.3.110" });
 var MAX_RUNTIME_FILE_BYTES = 4 * 1024 * 1024 * 1024;
 var LINUX_PACKS_STAGING = process.env.NEXT_PUBLIC_SITE_URL === "https://staging.yougame.co";
 var ORCA_STATS = ["off", "ping", "fps", "detailed"];
@@ -794,6 +794,9 @@ var MAX_SERVER_FILES_ACCOUNT_BYTES = 4 * 1024 * 1024 * 1024;
 var SERVER_FILES_PART_BYTES = 64 * 1024 * 1024;
 var SERVER_FILES_TTL_MS = 20 * 60 * 1e3;
 
+// src/lib/game-user.ts
+var enc = new TextEncoder();
+
 // src/lib/server-lite.ts
 var MAX_SERVER_MODULE_BYTES = 1024 * 1024;
 
@@ -845,12 +848,17 @@ var UI_DIRECT = new RegExp(
 );
 
 // src/lib/archive-scan.ts
+var MAX_SCAN_INFLATE_INPUT = 2 * 1024 * 1024;
 var MAX_ZIP_DIRECTORY_BYTES = 8 * 1024 * 1024;
 var TAR_CHUNK = 64 * 1024;
 var NEED = ISO9660_OFFSET + 5;
 var INFLATE_STEP = 64 * 1024;
 var MAX_INFLATE_INPUT = 4 * INFLATE_STEP;
 var FEED_SLICE = 4 * 1024;
+var MAX_RECORD_SLACK = 65535 + 24;
+var LOCAL_SPAN = 1024 * 1024;
+var LOCAL_GAP = 64 * 1024;
+var CANDIDATE_REACH = 30 + 2 * 65535 + MAX_INFLATE_INPUT + 1;
 var utf8 = new TextDecoder("utf-8");
 
 // src/lib/desktop-listing.ts
@@ -1069,18 +1077,36 @@ async function unpackZip(zipPath, dest) {
     await handle.close();
   }
 }
+function rankedProblem(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "ranked must be a plain object of at most 4096 JSON bytes";
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== null && Object.getPrototypeOf(proto) !== null) return "ranked must be a plain object of at most 4096 JSON bytes";
+  try {
+    if (new TextEncoder().encode(JSON.stringify(raw)).length <= 4096) return null;
+  } catch {
+  }
+  return "ranked must be a plain object of at most 4096 JSON bytes";
+}
 function modesProblem(raw) {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 16) return "modes must contain 1 to 16 entries";
   const ids = /* @__PURE__ */ new Set();
   for (const m of raw) {
     if (!m || typeof m !== "object" || Array.isArray(m)) return "each mode must be an object";
-    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby"].includes(k))) return "mode has an unknown field";
+    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby", "seatsPerComputer", "gameSeats", "startAfter", "rated", "ranked"].includes(k))) return "mode has an unknown field";
     if (typeof m.id !== "string" || !/^[a-z0-9-]{1,32}$/.test(m.id)) return "mode id must be 1 to 32 lowercase letters, digits or hyphens";
     if (ids.has(m.id)) return `duplicate mode id "${m.id}"`;
     ids.add(m.id);
     if (typeof m.players !== "number" || !Number.isInteger(m.players) || m.players < 2 || m.players > 8) return `mode "${m.id}" players must be an integer from 2 to 8`;
     if (m.teams !== void 0 && (typeof m.teams !== "number" || !Number.isInteger(m.teams) || m.teams < 2 || m.players % m.teams !== 0)) return `mode "${m.id}" teams must be an integer of at least 2 that divides players`;
     if (m.lobby !== void 0 && m.lobby !== "teams") return `mode "${m.id}" lobby must be "teams"`;
+    if (m.seatsPerComputer !== void 0 && (typeof m.seatsPerComputer !== "number" || !Number.isInteger(m.seatsPerComputer) || m.seatsPerComputer < 1 || m.seatsPerComputer > m.players)) return `mode "${m.id}" seatsPerComputer must be an integer from 1 to its players`;
+    if (m.gameSeats !== void 0 && (typeof m.gameSeats !== "number" || !Number.isInteger(m.gameSeats) || m.gameSeats < 0 || m.gameSeats > m.players)) return `mode "${m.id}" gameSeats must be an integer from 0 to its players`;
+    if (m.startAfter !== void 0 && (typeof m.startAfter !== "number" || !Number.isInteger(m.startAfter) || m.startAfter < 0 || m.startAfter > 600)) return `mode "${m.id}" startAfter must be a whole number of seconds from 0 to 600`;
+    if (m.rated !== void 0 && typeof m.rated !== "boolean") return `mode "${m.id}" rated must be true or false`;
+    if (m.ranked !== void 0) {
+      const error = rankedProblem(m.ranked);
+      if (error) return error;
+    }
   }
   return null;
 }
@@ -1095,6 +1121,10 @@ function compatibilityProblem(text) {
   if (!yg || typeof yg !== "object" || Array.isArray(yg)) return null;
   if (yg.compatibility !== void 0 && (typeof yg.compatibility !== "string" || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(yg.compatibility)))
     return `yougame.json: "compatibility" must be 1 to 40 lowercase letters, digits, '.', '_' or '-' (e.g. "1" or "v2-netcode").`;
+  if (yg.ranked !== void 0) {
+    const problem = rankedProblem(yg.ranked);
+    if (problem) return `yougame.json: ${problem}`;
+  }
   if (yg.modes !== void 0) {
     const problem = modesProblem(yg.modes);
     if (problem) return `yougame.json: ${problem} (sdk.md, Compatibility version).`;
@@ -1307,6 +1337,7 @@ export {
   modesProblem,
   prepareDesktopFiles,
   prepareFiles,
+  rankedProblem,
   unpackZip,
   uploadBuild
 };
