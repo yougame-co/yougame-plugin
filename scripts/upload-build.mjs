@@ -1092,7 +1092,7 @@ function modesProblem(raw) {
   const ids = /* @__PURE__ */ new Set();
   for (const m of raw) {
     if (!m || typeof m !== "object" || Array.isArray(m)) return "each mode must be an object";
-    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby", "seatsPerComputer", "gameSeats", "startAfter", "rated", "ranked"].includes(k))) return "mode has an unknown field";
+    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby", "seatsPerComputer", "gameSeats", "startAfter", "rated", "ranked", "pool", "rotation"].includes(k))) return "mode has an unknown field";
     if (typeof m.id !== "string" || !/^[a-z0-9-]{1,32}$/.test(m.id)) return "mode id must be 1 to 32 lowercase letters, digits or hyphens";
     if (ids.has(m.id)) return `duplicate mode id "${m.id}"`;
     ids.add(m.id);
@@ -1107,6 +1107,8 @@ function modesProblem(raw) {
       const error = rankedProblem(m.ranked);
       if (error) return error;
     }
+    if (m.pool !== void 0 && (typeof m.pool !== "string" || !/^[a-z0-9][a-z0-9._:-]{0,31}$/.test(m.pool))) return `mode "${m.id}" pool must be 1 to 32 lowercase letters, digits, dots, underscores, colons or hyphens, starting with a letter or digit`;
+    if (m.rotation !== void 0 && !["winner-stays", "everyone", "host-picks", "game"].includes(m.rotation)) return `mode "${m.id}" rotation must be "winner-stays", "everyone", "host-picks" or "game"`;
   }
   return null;
 }

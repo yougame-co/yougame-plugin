@@ -275,7 +275,8 @@ async function listZip(file, maxEntries = 2e4, options = {}) {
           flags: cd.getUint16(pos + 8, true)
         }
       } : {},
-      ...options.modes && (host === 3 || host === 19) ? { mode: cd.getUint32(pos + 38, true) >>> 16 } : {}
+      ...options.modes && (host === 3 || host === 19) ? { mode: cd.getUint32(pos + 38, true) >>> 16 } : {},
+      ...options.nameBytes ? { nameBytes: nameLen } : {}
     });
     pos = next;
   }
@@ -346,7 +347,7 @@ async function listZip(file, maxEntries = 2e4, options = {}) {
       }
     }
   }
-  return renamed ? entries.filter((entry) => !(entry.dir && entry.name === "")) : entries;
+  return renamed && !options.nameBytes ? entries.filter((entry) => !(entry.dir && entry.name === "")) : entries;
 }
 async function readZipEntry(file, entry, maxBytes, checkBudget = () => {
 }) {
@@ -560,7 +561,7 @@ function modesProblem(raw) {
   for (const value of raw) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return "each mode must be an object";
     const m = value;
-    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby", "seatsPerComputer", "gameSeats", "startAfter", "rated", "ranked"].includes(k))) return "mode has an unknown field";
+    if (Object.keys(m).some((k) => !["id", "players", "teams", "lobby", "seatsPerComputer", "gameSeats", "startAfter", "rated", "ranked", "pool", "rotation"].includes(k))) return "mode has an unknown field";
     if (typeof m.id !== "string" || !/^[a-z0-9-]{1,32}$/.test(m.id)) return "mode id must be 1 to 32 lowercase letters, digits or hyphens";
     if (ids.has(m.id)) return `duplicate mode id "${m.id}"`;
     ids.add(m.id);
@@ -575,6 +576,8 @@ function modesProblem(raw) {
       const error = rankedProblem(m.ranked);
       if (error) return error;
     }
+    if (m.pool !== void 0 && (typeof m.pool !== "string" || !/^[a-z0-9][a-z0-9._:-]{0,31}$/.test(m.pool))) return `mode "${m.id}" pool must be 1 to 32 lowercase letters, digits, dots, underscores, colons or hyphens, starting with a letter or digit`;
+    if (m.rotation !== void 0 && !["winner-stays", "everyone", "host-picks", "game"].includes(m.rotation)) return `mode "${m.id}" rotation must be "winner-stays", "everyone", "host-picks" or "game"`;
   }
   return null;
 }
@@ -967,7 +970,7 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   if (o.controllers !== void 0 && o.controllers !== "mirror" && o.controllers !== "none") return { error: 'controllers must be "mirror" or "none"' };
   if (o.net !== void 0 && o.net !== "internet" && o.net !== "yougame" && o.net !== "none") return { error: 'net must be "none", "yougame" or "internet"' };
   if (o.direct !== void 0 && o.direct !== true) return { error: "direct must be true" };
-  if (o.direct === true && o.net !== "yougame") return { error: 'direct needs net "yougame"' };
+  if (o.direct === true && o.net !== "yougame" && o.net !== "internet") return { error: 'direct needs net "yougame" or "internet"' };
   if (o.friends !== void 0) {
     const problem = friendsProblem(o.friends, o.writableCopy === true);
     if (problem) return { error: problem };

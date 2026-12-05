@@ -40,6 +40,9 @@ in the reference before adding anything:
   shows the ladder where a leaderboard would sit. No `gameOver`: a mode against a bot is
   practice, and wins against a bot are not a score. If the creator did not pick online multiplayer, the honest
   result is no board: say so.
+  The ladder needs no settings. When the creator wants another rating system (Glicko-2, OpenSkill for
+  teams, or the game's own service), score margins, their own season dates or a matchmaking window, declare them in the `ranked` block
+  of `yougame.json` / `yougame-native.json` ("Ranked configuration" in https://yougame.co/sdk.md).
 - **No natural end or metric** (story, sandbox, creative, co-op building, a toy): nothing,
   `score_kind: "none"`. Never invent points so a game can have a board.
 
