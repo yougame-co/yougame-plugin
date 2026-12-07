@@ -1119,6 +1119,10 @@ var REUSE_MAX_MISMATCHES = 2;
 var REUSE_MAX_SEGMENTS = 128;
 var SEGMENTS_HEADER = "x-yougame-segments";
 var PART_SHA_HEADER = "x-yougame-part-sha256";
+var REUSE_HINT_MAX = 64;
+function reuseHint(entries) {
+  return entries.filter((e) => e.compressed >= REUSE_MIN_ENTRY).sort((a, b) => b.compressed - a.compressed).slice(0, REUSE_HINT_MAX).map((e) => ({ c: e.crc, z: e.compressed }));
+}
 function copyRuns(local, listing) {
   const old = new Map(listing.entries.map((e) => [e.n, e]));
   const runs = [];
@@ -1154,6 +1158,28 @@ function partSegments(runs, start, end, max = REUSE_MAX_SEGMENTS) {
 }
 function formatSegments(segments) {
   return segments.map((s) => s.kind === "r" ? `r${s.len}` : `c${s.len}@${s.from}`).join(",");
+}
+
+// src/lib/test-build-title.ts
+var TEST_BUILD_LABEL_PHRASES = ["Not tested yet", "Tested by our agents", "Verified by players"];
+var LABEL_PHRASES = new Set(TEST_BUILD_LABEL_PHRASES.map((p) => p.toLowerCase()));
+var MACHINE_ID_BEFORE_MS = 10 * 60 * 1e3;
+var MACHINE_ID_AFTER_MS = 24 * 60 * 60 * 1e3;
+var TEAM_BRANCH_TITLE_MIN = 3;
+var TEAM_BRANCH_TITLE_MAX = 60;
+function teamBranchTitle(raw) {
+  if (typeof raw !== "string") return null;
+  const clean = raw.trim();
+  const chars = Array.from(clean);
+  if (chars.length < TEAM_BRANCH_TITLE_MIN) return null;
+  if (chars.length <= TEAM_BRANCH_TITLE_MAX) return { title: clean, trimmed: false };
+  let cut = chars.slice(0, TEAM_BRANCH_TITLE_MAX).join("");
+  if (chars[TEAM_BRANCH_TITLE_MAX] !== " ") {
+    const space = cut.lastIndexOf(" ");
+    if (space >= Math.floor(TEAM_BRANCH_TITLE_MAX * 2 / 3)) cut = cut.slice(0, space);
+  }
+  cut = cut.replace(/[\s,;:–—-]+$/u, "");
+  return Array.from(cut).length >= TEAM_BRANCH_TITLE_MIN ? { title: cut, trimmed: true } : null;
 }
 
 // scripts/upload-native.mjs
@@ -1513,8 +1539,13 @@ async function uploadNative(input, {
     throw new Error("Pick --platform windows, linux or macos.");
   if (!["x64", "arm64", "universal"].includes(arch))
     throw new Error("Pick x64, arm64 or universal.");
-  if (teamBranch !== void 0 && (typeof teamBranch !== "string" || teamBranch.trim().length < 3 || teamBranch.trim().length > 60))
-    throw new Error(`Name the team branch after what it changes for a player, 3\u201360 characters (e.g. "Fixes Fox's up-B landing lag"; never a commit hash or branch name).`);
+  if (teamBranch !== void 0) {
+    const named2 = teamBranchTitle(teamBranch);
+    if (!named2)
+      throw new Error(`Name the team branch after what it changes for a player, 3\u201360 characters (e.g. "Fixes Fox's up-B landing lag"; never a commit hash or branch name).`);
+    if (named2.trimmed) warn(`The test build title is over 60 characters; it goes up as "${named2.title}".`);
+    teamBranch = named2.title;
+  }
   if (sourceUrl === void 0 !== (sourceCommit === void 0))
     throw new Error("Pass --source-url and --source-commit together.");
   if (sourceUrl !== void 0 && teamBranch === void 0)
@@ -1662,7 +1693,10 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     ...note !== void 0 && note.trim() ? { note: note.trim() } : {},
     ...sourceFile ? { sourceBytes: sourceFile.size } : {},
     ...sourceUrl !== void 0 ? { sourceUrl, sourceCommit } : {},
-    ...reuse ? { reuse: true, ...from !== void 0 ? { from } : {} } : {}
+    ...reuse ? {
+      reuse: true,
+      ...from !== void 0 ? { from } : { reuseHint: reuseHint(entries.filter((e) => !e.dir && e.zip).map((e) => e.zip)) }
+    } : {}
   };
   const startedAt = Date.now();
   let start;
@@ -1824,7 +1858,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     const used = result.build?.version ?? start.build?.version;
     const noReuse = from !== void 0 && !fromRefused && !reusedBytes ? !Array.isArray(listing?.entries) ? "the site didn't list its files this time" : planned ? "the site didn't copy them this time" : big ? `none of this zip's files of ${byteSize(REUSE_MIN_ENTRY)} or more is unchanged from it` : `every file in this zip is under ${byteSize(REUSE_MIN_ENTRY)}, too small to copy` : null;
     const v = typeof used === "string" && used ? ` (version ${used})` : "";
-    if (source !== void 0 && sourceOptional)
+    if (source !== void 0 && (sourceOptional || result.source && typeof result.source.state === "string"))
       sourceResult = result.source && typeof result.source.state === "string" ? { state: result.source.state, ...typeof result.source.reason === "string" ? { reason: result.source.reason } : {} } : sourceResult ?? { state: "skipped", reason: "site_refused" };
     const summary = uploadSummary({ sentBytes: file.size - reusedBytes, reusedBytes, seconds: (Date.now() - startedAt) / 1e3, playable: teamBranch !== void 0 || start.requestBranch === true || result.build?.state === "ready" });
     const done = {
@@ -1932,6 +1966,12 @@ A test build's title and note say in plain words what changes and what to test, 
       console.log(
         result.source.state === "attached" ? "Source archive: attached" : `Source archive not attached (${result.source.state}: ${String(result.source.reason ?? "").replace(/[()\n]/g, " ").slice(0, 240)}); the build is unaffected.`
       );
+    if (result.source && result.source.state !== "attached" && options.teamBranch !== void 0) {
+      console.error(
+        `Attach the source now: node web/scripts/native-source-add.mjs ${result.id} <source.tar.gz> --staging|--prod --write. Players can download a build's source only once it is attached.`
+      );
+      process.exitCode = 1;
+    }
     if (result.fromRefused)
       console.log(
         "Reuse of the earlier build you named wasn't available this time, so every byte was sent."
