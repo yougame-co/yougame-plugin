@@ -5,7 +5,43 @@ import { openAsBlob } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash as createHash2 } from "node:crypto";
+
+// ../scanner/container/native-blocks.mjs
 import { createHash } from "node:crypto";
+var BLOCK_SIZE = 4 * 1024 ** 2;
+var BLOCK_MIN = 64 * 1024 ** 2;
+function blockHasher(size, save) {
+  if (size < BLOCK_MIN) return;
+  const sha256 = [];
+  let block, used = 0, remaining = size;
+  return {
+    update(chunk) {
+      if (chunk.length > remaining) throw new Error("Block input too large");
+      for (let offset = 0; offset < chunk.length; ) {
+        block ??= Buffer.allocUnsafe(Math.min(remaining, BLOCK_SIZE));
+        const n = Math.min(chunk.length - offset, block.length - used);
+        block.set(chunk.subarray(offset, offset + n), used);
+        offset += n;
+        used += n;
+        remaining -= n;
+        if (used === block.length) {
+          const hash = createHash("sha256").update(block).digest("hex");
+          sha256.push(hash);
+          save?.(hash, block);
+          block = void 0;
+          used = 0;
+        }
+      }
+    },
+    digest() {
+      if (remaining) throw new Error("Short block input");
+      return { size: BLOCK_SIZE, sha256 };
+    }
+  };
+}
+
+// scripts/upload-native.mjs
 import { setTimeout as delay } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
@@ -193,7 +229,9 @@ async function listZip(file, maxEntries = 2e4, options = {}) {
   if (total > Math.floor(cdSize / 46)) throw notZip();
   if (options.requireComplete && total > maxEntries)
     throw new ZipReadError("budget", "zip entry count exceeds budget");
-  if (strict && (total > maxEntries || cdSize > 4 * 1024 * 1024 || cdOffset + cdSize !== directoryEnd))
+  if (options.maxDirectoryBytes !== void 0 && cdSize > options.maxDirectoryBytes)
+    throw new ZipReadError("budget", "zip directory exceeds budget");
+  if (strict && (total > maxEntries || cdSize > (options.maxDirectoryBytes ?? 4 * 1024 * 1024) || cdOffset + cdSize !== directoryEnd))
     throw notZip();
   options.directory?.(cdOffset);
   const cd = fromTail(cdOffset, cdOffset + cdSize) ?? await readRange(file, cdOffset, cdOffset + cdSize);
@@ -482,6 +520,13 @@ function guessEntry(entries, platform) {
   return pick === void 0 ? null : prefix + pick;
 }
 
+// src/lib/native-release-limits.ts
+var NATIVE_SCAN_MAX_BYTES = 4 * 1024 ** 3;
+var NATIVE_SCAN_MAX_EXPANDED = 4 * 1024 ** 3;
+var NATIVE_SCAN_MAX_TEXT = 16 * 1024 * 1024;
+var NATIVE_UPLOAD_MAX_ENTRIES = 5e4;
+var NATIVE_UPLOAD_MAX_DIRECTORY = 8 * 1024 * 1024;
+
 // src/lib/native-launch-spec.ts
 var LAUNCH_SPEC_FILE = "yougame-native.json";
 var DIRECT_UA_TOKEN = "YouGameDirect/1";
@@ -762,8 +807,9 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: `${LAUNCH_SPEC_FILE} must be an object` };
   const o = raw;
   const nativeKnobs = userAgent.split(/\s+/).includes(NATIVE_KNOBS_UA_TOKEN);
-  for (const k of Object.keys(o)) if (!["version", "args", "disc", "modPatch", "embed", "controllers", "net", "memoryMb", "netplay_key", "compatibility", "update", "modes", "status", "account", "ranked", ...userAgent.split(/\s+/).includes(DIRECT_UA_TOKEN) ? ["direct"] : [], ...userAgent.split(/\s+/).includes(STEAM_BASE_UA_TOKEN) ? ["base", "folders", "children"] : [], ...nativeKnobs ? ["wholeBuild", "appDlls"] : [], ...userAgent.split(/\s+/).includes(WRITABLE_COPY_UA_TOKEN) ? ["writableCopy"] : [], ...userAgent.split(/\s+/).includes(PREPARE_UA_TOKEN) ? ["prepare"] : [], ...userAgent.split(/\s+/).includes(STAGE_AT_EXE_UA_TOKEN) ? ["stageAt"] : [], ...userAgent.split(/\s+/).includes(LAUNCH_ENV_UA_TOKEN) ? ["env"] : [], ...userAgent.split(/\s+/).includes(BASE_COPY_UA_TOKEN) ? ["baseCopy"] : [], ...userAgent.split(/\s+/).includes(EXTERNAL_BUILD_UA_TOKEN) ? ["stage", "derived", "licence"] : userAgent.split(/\s+/).includes(HOSTED_ROM_UA_TOKEN) ? ["stage"] : [], ...userAgent.split(/\s+/).includes(MULTI_DISC_UA_TOKEN) ? ["discs"] : [], ...userAgent.split(/\s+/).includes(GENERATED_UA_TOKEN) ? ["generated"] : [], ...userAgent.split(/\s+/).includes(FRIENDS_UA_TOKEN) ? ["friends"] : [], ...userAgent.split(/\s+/).includes(ONLINE_HOSTS_UA_TOKEN) ? ["online"] : [], ...userAgent.split(/\s+/).includes(DOLPHIN_PORTS_UA_TOKEN) ? ["dolphinPorts"] : []].includes(k)) return { error: `unknown field "${k}"` };
+  for (const k of Object.keys(o)) if (!["version", "args", "cwd", "disc", "modPatch", "embed", "controllers", "net", "memoryMb", "netplay_key", "compatibility", "update", "modes", "status", "account", "ranked", ...userAgent.split(/\s+/).includes(DIRECT_UA_TOKEN) ? ["direct"] : [], ...userAgent.split(/\s+/).includes(STEAM_BASE_UA_TOKEN) ? ["base", "folders", "children"] : [], ...nativeKnobs ? ["wholeBuild", "appDlls"] : [], ...userAgent.split(/\s+/).includes(WRITABLE_COPY_UA_TOKEN) ? ["writableCopy"] : [], ...userAgent.split(/\s+/).includes(PREPARE_UA_TOKEN) ? ["prepare"] : [], ...userAgent.split(/\s+/).includes(STAGE_AT_EXE_UA_TOKEN) ? ["stageAt"] : [], ...userAgent.split(/\s+/).includes(LAUNCH_ENV_UA_TOKEN) ? ["env"] : [], ...userAgent.split(/\s+/).includes(BASE_COPY_UA_TOKEN) ? ["baseCopy"] : [], ...userAgent.split(/\s+/).includes(EXTERNAL_BUILD_UA_TOKEN) ? ["stage", "derived", "licence"] : userAgent.split(/\s+/).includes(HOSTED_ROM_UA_TOKEN) ? ["stage"] : [], ...userAgent.split(/\s+/).includes(MULTI_DISC_UA_TOKEN) ? ["discs"] : [], ...userAgent.split(/\s+/).includes(GENERATED_UA_TOKEN) ? ["generated"] : [], ...userAgent.split(/\s+/).includes(FRIENDS_UA_TOKEN) ? ["friends"] : [], ...userAgent.split(/\s+/).includes(ONLINE_HOSTS_UA_TOKEN) ? ["online"] : [], ...userAgent.split(/\s+/).includes(DOLPHIN_PORTS_UA_TOKEN) ? ["dolphinPorts"] : []].includes(k)) return { error: `unknown field "${k}"` };
   if (o.version !== 1) return { error: "version must be 1" };
+  if (o.cwd !== void 0 && o.cwd !== "build" && o.cwd !== "data") return { error: 'cwd must be "build" or "data"' };
   if (o.netplay_key !== void 0 && (typeof o.netplay_key !== "string" || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(o.netplay_key)))
     return { error: "netplay_key must be 1 to 40 lowercase letters, digits, '.', '_' or '-'" };
   if (o.compatibility !== void 0 && (typeof o.compatibility !== "string" || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(o.compatibility)))
@@ -986,7 +1032,46 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   }
   const memoryMb = o.memoryMb === void 0 ? 4096 : o.memoryMb;
   if (typeof memoryMb !== "number" || !Number.isInteger(memoryMb) || memoryMb < 512 || memoryMb > 16384) return { error: "memoryMb must be a whole number from 512 to 16384" };
-  return { spec: { args, disc, ...o.netplay_key !== void 0 || o.compatibility !== void 0 || o.update !== void 0 ? { netplayMeta: true } : {}, ...o.netplay_key !== void 0 ? { netplay_key: o.netplay_key } : {}, ...o.compatibility !== void 0 ? { compatibility: o.compatibility } : {}, ...o.update !== void 0 ? { update: o.update } : {}, ...o.ranked !== void 0 ? { ranked: o.ranked } : {}, ...o.modes !== void 0 ? { modes: o.modes } : {}, ...o.status !== void 0 ? { status: o.status } : {}, ...o.account !== void 0 ? { account: typeof o.account === "string" ? o.account : { service: o.account.service, name: o.account.name, api: o.account.api, file: o.account.file } } : {}, ...o.modes !== void 0 || o.status !== void 0 || o.account !== void 0 ? { declaredMeta: true } : {}, ...o.derived !== void 0 ? { derived: o.derived } : {}, ...o.licence !== void 0 ? { licence: o.licence } : {}, ...o.stage !== void 0 ? { stage: o.stage } : {}, ...o.modPatch !== void 0 ? { modPatch: o.modPatch } : {}, base, ...o.folders !== void 0 ? { folders: o.folders } : {}, ...o.children !== void 0 ? { children: o.children } : {}, ...o.wholeBuild === true ? { wholeBuild: true } : {}, ...o.appDlls === true ? { appDlls: true } : {}, ...o.writableCopy === true ? { writableCopy: true } : {}, ...o.baseCopy === true ? { baseCopy: true } : {}, ...prepare ? { prepare } : {}, ...o.stageAt === "exe" ? { stageAt: "exe" } : {}, ...env ? { env } : {}, ...o.generated !== void 0 ? { generated: [...o.generated] } : {}, embed, controllers: o.controllers === "mirror" ? "mirror" : "none", net: o.net === "internet" || o.net === "yougame" ? o.net : "none", ...o.direct === true ? { direct: true } : {}, memoryMb, ...discs && Object.keys(discs).length ? { discs } : {}, ...discFileLists ? { discFileLists } : {}, ...o.friends !== void 0 ? { friends: o.friends } : {}, ...o.online !== void 0 ? { online: onlineHostsOf(o.online) } : {}, ...o.dolphinPorts !== void 0 ? { dolphinPorts: o.dolphinPorts } : {} } };
+  return { spec: {
+    cwd: o.cwd ?? "build",
+    ...o.cwd !== void 0 ? { cwdDeclared: true } : {},
+    args,
+    disc,
+    ...o.netplay_key !== void 0 || o.compatibility !== void 0 || o.update !== void 0 ? { netplayMeta: true } : {},
+    ...o.netplay_key !== void 0 ? { netplay_key: o.netplay_key } : {},
+    ...o.compatibility !== void 0 ? { compatibility: o.compatibility } : {},
+    ...o.update !== void 0 ? { update: o.update } : {},
+    ...o.ranked !== void 0 ? { ranked: o.ranked } : {},
+    ...o.modes !== void 0 ? { modes: o.modes } : {},
+    ...o.status !== void 0 ? { status: o.status } : {},
+    ...o.account !== void 0 ? { account: typeof o.account === "string" ? o.account : { service: o.account.service, name: o.account.name, api: o.account.api, file: o.account.file } } : {},
+    ...o.modes !== void 0 || o.status !== void 0 || o.account !== void 0 ? { declaredMeta: true } : {},
+    ...o.derived !== void 0 ? { derived: o.derived } : {},
+    ...o.licence !== void 0 ? { licence: o.licence } : {},
+    ...o.stage !== void 0 ? { stage: o.stage } : {},
+    ...o.modPatch !== void 0 ? { modPatch: o.modPatch } : {},
+    base,
+    ...o.folders !== void 0 ? { folders: o.folders } : {},
+    ...o.children !== void 0 ? { children: o.children } : {},
+    ...o.wholeBuild === true ? { wholeBuild: true } : {},
+    ...o.appDlls === true ? { appDlls: true } : {},
+    ...o.writableCopy === true ? { writableCopy: true } : {},
+    ...o.baseCopy === true ? { baseCopy: true } : {},
+    ...prepare ? { prepare } : {},
+    ...o.stageAt === "exe" ? { stageAt: "exe" } : {},
+    ...env ? { env } : {},
+    ...o.generated !== void 0 ? { generated: [...o.generated] } : {},
+    embed,
+    controllers: o.controllers === "mirror" ? "mirror" : "none",
+    net: o.net === "internet" || o.net === "yougame" ? o.net : "none",
+    ...o.direct === true ? { direct: true } : {},
+    memoryMb,
+    ...discs && Object.keys(discs).length ? { discs } : {},
+    ...discFileLists ? { discFileLists } : {},
+    ...o.friends !== void 0 ? { friends: o.friends } : {},
+    ...o.online !== void 0 ? { online: onlineHostsOf(o.online) } : {},
+    ...o.dolphinPorts !== void 0 ? { dolphinPorts: o.dolphinPorts } : {}
+  } };
 }
 var APP_PARSE_TOKENS = `${DIRECT_UA_TOKEN} ${STEAM_BASE_UA_TOKEN} ${NATIVE_KNOBS_UA_TOKEN} ${MOD_PATCH_7Z_UA_TOKEN} ${MOD_AUTHOR_PAGE_UA_TOKEN} ${EXTERNAL_BUILD_UA_TOKEN} ${EXTERNAL_MAC_UA_TOKEN} ${MULTI_DISC_UA_TOKEN} ${HOSTED_ROM_UA_TOKEN} ${DISC_FILES_UA_TOKEN} ${DISC_FILES_2_UA_TOKEN} ${OWN_COPY_STAGE_UA_TOKEN} ${ROM_STAGE_2_UA_TOKEN} ${WRITABLE_COPY_UA_TOKEN} ${PREPARE_UA_TOKEN} ${STAGE_AT_EXE_UA_TOKEN} ${LAUNCH_ENV_UA_TOKEN} ${BASE_COPY_UA_TOKEN} ${NETPLAY_KEY_UA_TOKEN} ${DECLARED_MODES_UA_TOKEN} ${GENERATED_UA_TOKEN} ${FRIENDS_UA_TOKEN} ${ACCOUNT_HANDOVER_UA_TOKEN} ${ONLINE_HOSTS_UA_TOKEN} ${DOLPHIN_PORTS_UA_TOKEN}`;
 
@@ -1016,6 +1101,32 @@ function checkNativeSpec(text, name = LAUNCH_SPEC_FILE) {
 }
 function noNetMessage(name = LAUNCH_SPEC_FILE) {
   return `${name} has no "net", so the game runs offline (no network at all). Add "net": "yougame" for YouGame's online features, or "net": "internet" if it talks to its own servers.`;
+}
+
+// src/lib/native-online-check.ts
+var ONLINE_LIBRARY_MARK = "This game hasn't set its YouGame slug.";
+var ONLINE_FIND_FIX_MARK = "yougame_online_find_waits_for_app";
+var LIBRARY_FILE = /(^|\/)(lib)?yougame_online(\.dll|\.dylib|\.so(\.\d+)*)$/i;
+function onlineScanNames(names, entry, platform) {
+  const app = platform === "macos" && /\.app$/i.test(entry);
+  const program = (n) => app ? n.startsWith(`${entry}/Contents/MacOS/`) : n === entry;
+  const libraries = names.filter((n) => LIBRARY_FILE.test(n));
+  return [...libraries, ...names.filter((n) => program(n) && !LIBRARY_FILE.test(n))];
+}
+function specHasSlug(text) {
+  if (text === null) return false;
+  try {
+    const o = JSON.parse(text);
+    if (!o || typeof o !== "object" || Array.isArray(o)) return false;
+    const slug = o.slug;
+    return typeof slug === "string" && slug.trim() !== "";
+  } catch {
+    return false;
+  }
+}
+function oldOnlineLibraryWarning(o) {
+  if (!o.linked || o.fixed || o.slug) return null;
+  return `Warning: this build's YouGame online library is too old for the YouGame app: in the app, Find fails with "This game hasn't set its YouGame slug." Rebuild with the current YouGame online library, which takes the slug from the app.`;
 }
 
 // src/lib/source-git.ts
@@ -1113,6 +1224,123 @@ function uploadSummary(s) {
   return `Sent ${sizeText(s.sentBytes)}${reused}, ${s.playable === false ? "uploaded" : "playable"} in ${seconds} s`;
 }
 
+// src/lib/pool-equivalence.ts
+var PLAYBACK_MAX_BYTES = 256 * 1024;
+var TAG_RE = /^[0-9a-f]{64}$/;
+var PRINTABLE = /^[ -~]+$/;
+var RECORDINGS_MAX = 2e3;
+var COVERAGE_ITEMS_MAX = 512;
+var isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+var count = (v) => Number.isSafeInteger(v) && v >= 0;
+var label = (v, max) => typeof v === "string" && v.length > 0 && v.length <= max && PRINTABLE.test(v);
+var tag = (v) => typeof v === "string" && TAG_RE.test(v.toLowerCase()) ? v.toLowerCase() : null;
+function byteLength(text) {
+  return new TextEncoder().encode(text).length;
+}
+function readPlayback(raw) {
+  const bad = (error) => ({ ok: false, error });
+  let o = raw;
+  if (typeof raw === "string") {
+    if (byteLength(raw) > PLAYBACK_MAX_BYTES)
+      return bad(`playback.json is over ${PLAYBACK_MAX_BYTES / 1024} KB.`);
+    try {
+      o = JSON.parse(raw);
+    } catch {
+      return bad("playback.json is not JSON.");
+    }
+  } else {
+    let text;
+    try {
+      text = JSON.stringify(raw);
+    } catch {
+      return bad("playback.json is not JSON.");
+    }
+    if (text === void 0) return bad("playback.json is not a JSON object.");
+    if (byteLength(text) > PLAYBACK_MAX_BYTES)
+      return bad(`playback.json is over ${PLAYBACK_MAX_BYTES / 1024} KB.`);
+  }
+  if (!isObj(o)) return bad("playback.json is not a JSON object.");
+  if (o.omc_playback !== 1) return bad("omc_playback: only version 1 is read here.");
+  if (!label(o.omc, 64)) return bad("omc: the checker's version, 1 to 64 printable characters.");
+  if (!label(o.profile, 63)) return bad("profile: 1 to 63 printable characters.");
+  if (!label(o.mode, 63)) return bad("mode: 1 to 63 printable characters.");
+  const nameTag = tag(o.name_tag);
+  if (!nameTag) return bad("name_tag: this build's name tag, 64 hex (run the check with --game).");
+  if (typeof o.ran_at !== "string" || o.ran_at.length > 40 || !/^\d{4}-\d{2}-\d{2}T/.test(o.ran_at) || Number.isNaN(Date.parse(o.ran_at)))
+    return bad("ran_at: an ISO 8601 time.");
+  if (!Array.isArray(o.recordings) || o.recordings.length > RECORDINGS_MAX)
+    return bad(`recordings: a list of at most ${RECORDINGS_MAX}.`);
+  if (!count(o.passed) || !count(o.failed) || !count(o.skipped))
+    return bad("passed, failed and skipped: whole numbers.");
+  if (typeof o.proves !== "boolean") return bad("proves: true or false.");
+  const tally = { pass: 0, fail: 0, skip: 0 };
+  const from = /* @__PURE__ */ new Set();
+  const ran = [];
+  for (const [i, r] of o.recordings.entries()) {
+    if (!isObj(r)) return bad(`recordings[${i}]: an object.`);
+    if (r.result !== "pass" && r.result !== "fail" && r.result !== "skip")
+      return bad(`recordings[${i}].result: pass, fail or skip.`);
+    if (r.file !== void 0 && !label(r.file, 255))
+      return bad(`recordings[${i}].file: a file name.`);
+    if (r.frames !== void 0 && !count(r.frames))
+      return bad(`recordings[${i}].frames: a whole number.`);
+    if (r.checkpoints !== void 0 && !count(r.checkpoints))
+      return bad(`recordings[${i}].checkpoints: a whole number.`);
+    tally[r.result]++;
+    if (r.result === "skip") continue;
+    if (typeof r.omr !== "string" || !TAG_RE.test(r.omr))
+      return bad(`recordings[${i}].omr: the recording file's SHA-256, 64 lower-case hex.`);
+    const t = r.from_name_tag === void 0 || r.from_name_tag === "" ? null : tag(r.from_name_tag);
+    if (r.result === "pass" && !t)
+      return bad(
+        `recordings[${i}].from_name_tag: a passing recording names the build that made it, 64 hex.`
+      );
+    if (r.from_name_tag !== void 0 && r.from_name_tag !== "" && !t)
+      return bad(`recordings[${i}].from_name_tag: 64 hex.`);
+    if (r.result === "pass" && t) from.add(t);
+    ran.push({
+      sha: r.omr,
+      result: r.result,
+      from_name_tag: t,
+      frames: r.frames === void 0 ? null : r.frames
+    });
+  }
+  if (tally.pass !== o.passed || tally.fail !== o.failed || tally.skip !== o.skipped)
+    return bad("passed, failed and skipped don't match the recordings.");
+  if (o.proves !== (tally.pass > 0 && tally.fail === 0))
+    return bad("proves: true only when a recording passed and none failed.");
+  let coverage = null;
+  if (o.coverage !== void 0 && o.coverage !== null) {
+    const c = o.coverage;
+    if (!isObj(c) || !count(c.frames) || !Array.isArray(c.items) || c.items.length > COVERAGE_ITEMS_MAX)
+      return bad(`coverage: { frames, items } with at most ${COVERAGE_ITEMS_MAX} items.`);
+    const items = [];
+    for (const it of c.items) {
+      if (!isObj(it) || !label(it.item, 128) || !count(it.recordings))
+        return bad("coverage.items: { item, recordings }.");
+      items.push({ item: it.item, recordings: it.recordings });
+    }
+    coverage = { frames: c.frames, items };
+  }
+  return {
+    ok: true,
+    result: {
+      omc: o.omc,
+      profile: o.profile,
+      mode: o.mode,
+      name_tag: nameTag,
+      from_name_tags: [...from].sort(),
+      recordings: ran,
+      proves: o.proves,
+      passed: o.passed,
+      failed: o.failed,
+      skipped: o.skipped,
+      coverage,
+      ran_at: new Date(o.ran_at).toISOString()
+    }
+  };
+}
+
 // src/lib/native-reuse-plan.ts
 var REUSE_MIN_ENTRY = 16 * 1024;
 var REUSE_MAX_MISMATCHES = 2;
@@ -1178,12 +1406,22 @@ function teamBranchTitle(raw) {
     const space = cut.lastIndexOf(" ");
     if (space >= Math.floor(TEAM_BRANCH_TITLE_MAX * 2 / 3)) cut = cut.slice(0, space);
   }
-  cut = cut.replace(/[\s,;:–—-]+$/u, "");
+  cut = cut.replace(/[\s,;:\u2013\u2014-]+$/u, "");
   return Array.from(cut).length >= TEAM_BRANCH_TITLE_MIN ? { title: cut, trimmed: true } : null;
 }
 
 // scripts/upload-native.mjs
 var COMPATIBILITY_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+var MAX_FILES = NATIVE_UPLOAD_MAX_ENTRIES;
+var TOO_MANY_FILES = `Desktop builds are capped at ${MAX_FILES.toLocaleString("en-US")} files.`;
+async function listBuildZip(file, options) {
+  try {
+    return await listZip(file, MAX_FILES, options);
+  } catch (error) {
+    if (error instanceof ZipReadError && error.code === "budget") throw new Error(TOO_MANY_FILES);
+    throw error;
+  }
+}
 function nativeCompatibility(text, name = "yougame-native.json") {
   let o;
   try {
@@ -1193,7 +1431,9 @@ function nativeCompatibility(text, name = "yougame-native.json") {
   }
   if (!o || typeof o !== "object" || Array.isArray(o) || o.compatibility === void 0) return null;
   if (typeof o.compatibility !== "string" || !COMPATIBILITY_RE.test(o.compatibility))
-    return { refuse: `${name}: "compatibility" must be 1 to 40 lowercase letters, digits, '.', '_' or '-' (e.g. "1" or "v2-netcode").` };
+    return {
+      refuse: `${name}: "compatibility" must be 1 to 40 lowercase letters, digits, '.', '_' or '-' (e.g. "1" or "v2-netcode").`
+    };
   if (o.netplay_key !== void 0 && o.netplay_key !== o.compatibility)
     return {
       refuse: `${name} has "compatibility": ${JSON.stringify(o.compatibility)} and "netplay_key": ${JSON.stringify(o.netplay_key)}. They are one setting (netplay_key is the older name): keep one, or give both the same value.`
@@ -1222,7 +1462,9 @@ async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new M
       return { file: await openAsBlob(path), filename: basename(path) };
     if (target.isDirectory()) return folderZip(path, replace);
     if (!target.isFile() || !ARCHIVE_RE.test(path))
-      throw new Error("Pass a .zip, a .tar.gz or a built folder. For Unreal, use a Shipping build.");
+      throw new Error(
+        "Pass a .zip, a .tar.gz or a built folder. For Unreal, use a Shipping build."
+      );
   }
   for (const path of paths) {
     const target = await lstat(path);
@@ -1242,7 +1484,8 @@ async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new M
     if (!name || ARCHIVE_LITTER.test(name)) return null;
     if (strip !== null) {
       if (name === strip) return null;
-      if (!name.startsWith(`${strip}/`)) throw new Error(`${raw} in ${from} is outside ${strip}/; nothing was uploaded.`);
+      if (!name.startsWith(`${strip}/`))
+        throw new Error(`${raw} in ${from} is outside ${strip}/; nothing was uploaded.`);
       name = name.slice(strip.length + 1);
     }
     if (!safeSourcePath(name)) throw new Error(`Unsafe build path in ${from}: ${raw}`);
@@ -1252,17 +1495,20 @@ async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new M
     const bytes = replace.get(name) ?? input;
     room(name, bytes.length);
     filesIn++;
-    const sha = createHash("sha256").update(bytes).digest("hex"), had = hashes.get(name);
+    const sha = createHash2("sha256").update(bytes).digest("hex"), had = hashes.get(name);
     if (had !== void 0) {
       if (had !== sha)
-        throw new Error(`${name} is in more than one input with different bytes (again in ${from}). Upload one of them, or remove the copy you don't want.`);
+        throw new Error(
+          `${name} is in more than one input with different bytes (again in ${from}). Upload one of them, or remove the copy you don't want.`
+        );
       if (mode !== void 0) modes.set(name, (modes.get(name) ?? 0) | mode);
       return;
     }
-    if (files.size >= 2e4) throw new Error("Desktop builds are capped at 20000 files.");
+    if (files.size >= MAX_FILES) throw new Error(TOO_MANY_FILES);
     total += bytes.length;
     size += bytes.length + 76 + 2 * Buffer.byteLength(name);
-    if (size > 4294967295) throw new Error("The merged zip exceeds ZIP32; supply a .zip of at most 4 GB.");
+    if (size > 4294967295)
+      throw new Error("The merged zip exceeds ZIP32; supply a .zip of at most 4 GB.");
     files.set(name, bytes);
     hashes.set(name, sha);
     if (mode !== void 0) modes.set(name, mode);
@@ -1273,9 +1519,13 @@ async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new M
       if ((await lstat(path)).size > MAX_FOLDER_BYTES) throw new Error(ARCHIVE_LIMIT_MESSAGE);
       let tar;
       try {
-        tar = gunzipSync(await readFile(path), { maxOutputLength: MAX_FOLDER_BYTES + 64 * 1024 ** 2 });
+        tar = gunzipSync(await readFile(path), {
+          maxOutputLength: MAX_FOLDER_BYTES + 64 * 1024 ** 2
+        });
       } catch (error) {
-        throw new Error(error?.code === "ERR_BUFFER_TOO_LARGE" || error instanceof RangeError ? ARCHIVE_LIMIT_MESSAGE : `${from}: not a readable .tar.gz (${error.message}).`);
+        throw new Error(
+          error?.code === "ERR_BUFFER_TOO_LARGE" || error instanceof RangeError ? ARCHIVE_LIMIT_MESSAGE : `${from}: not a readable .tar.gz (${error.message}).`
+        );
       }
       for (const e of tarEntries(tar, from)) {
         const name = pathOf(e.name, from);
@@ -1283,11 +1533,12 @@ async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new M
       }
     } else {
       const zip = await openAsBlob(path);
-      for (const e of await listZip(zip, 2e4, { requireComplete: true, modes: true })) {
+      for (const e of await listBuildZip(zip, { requireComplete: true, modes: true })) {
         const name = pathOf(e.name, from);
         if (!name || e.dir) continue;
         const type = (e.mode ?? 0) & 61440;
-        if (type !== 0 && type !== 32768) throw new Error(`Not a regular build file in ${from}: ${e.name}`);
+        if (type !== 0 && type !== 32768)
+          throw new Error(`Not a regular build file in ${from}: ${e.name}`);
         room(name, e.bytes);
         const read = await readZipEntry(zip, e, MAX_FOLDER_FILE_BYTES), bytes = Buffer.from(read.buffer, read.byteOffset, read.byteLength);
         add(name, bytes, e.mode === void 0 || !type ? void 0 : e.mode & 511, from);
@@ -1295,12 +1546,14 @@ async function archive(paths, { strip = null, add: extra = /* @__PURE__ */ new M
     }
   }
   for (const [name, bytes] of extra) add(name, bytes, void 0, "--default-spec");
-  if (!files.size) throw new Error(`No build files in ${paths.map((p) => basename(p)).join(", ")}.`);
+  if (!files.size)
+    throw new Error(`No build files in ${paths.map((p) => basename(p)).join(", ")}.`);
   const file = new Blob([...sourceZipChunks(files, modes)]);
-  const out = await listZip(file, 2e4, { requireComplete: true, locators: true, modes: true });
+  const out = await listBuildZip(file, { requireComplete: true, locators: true, modes: true });
   const sums = await fileManifest(file, out);
   const wrong = sums.length !== files.size ? "file count" : sums.find((f) => hashes.get(f.path) !== f.sha256)?.path ?? out.find((e) => !e.dir && modes.has(e.name) && (e.mode & 511) !== modes.get(e.name))?.name;
-  if (wrong) throw new Error(`The converted zip doesn't match its inputs (${wrong}); nothing was uploaded.`);
+  if (wrong)
+    throw new Error(`The converted zip doesn't match its inputs (${wrong}); nothing was uploaded.`);
   const executables = [...modes.values()].filter((mode) => mode & 73).length;
   const parity = `${paths.length > 1 ? "Merged" : (rewrite || replace.size) && !TAR_RE.test(paths[0]) ? "Rewrote" : "Converted"} ${paths.map((p) => basename(p)).join(" + ")} into one zip: ${filesIn} files in, ${sums.length} out${filesIn > sums.length ? ` (${filesIn - sums.length} identical in more than one input)` : ""}, every file's SHA-256 matched${executables ? `, ${executables} kept their exec bit` : ""}${strip !== null ? `; dropped the top folder ${strip}/` : ""}${extra.size ? `; added ${[...extra.keys()].join(", ")}` : ""}${replace.size ? `; rewrote ${[...replace.keys()].join(", ")}` : ""}.`;
   return { file, filename: `${basename(paths[0]).replace(ARCHIVE_RE, "")}.zip`, parity };
@@ -1338,7 +1591,14 @@ function hintedEntry(entries, hint) {
   const same = files.filter((e) => e.name === base || e.name.endsWith(`/${base}`));
   return same.length === 1 ? same[0].name : null;
 }
-var TAR_KINDS = { 1: "hard link", 2: "symbolic link", 3: "device", 4: "device", 6: "named pipe", S: "sparse file" };
+var TAR_KINDS = {
+  1: "hard link",
+  2: "symbolic link",
+  3: "device",
+  4: "device",
+  6: "named pipe",
+  S: "sparse file"
+};
 function* tarEntries(tar, from = "the tar") {
   const bad = (why = "not a readable tar") => new Error(`${from}: ${why}.`);
   const text = (b) => {
@@ -1382,9 +1642,14 @@ function* tarEntries(tar, from = "the tar") {
       const name = pax.path ?? longName ?? (prefix ? `${prefix}/${short}` : short);
       pax = {};
       longName = null;
-      if (type === "5" || (type === "0" || type === "7") && name.endsWith("/")) yield { name, dir: true };
-      else if (type === "0" || type === "7") yield { name, dir: false, mode: num(h.subarray(100, 108)) & 511, bytes: data };
-      else throw new Error(`${from}: ${name} is a ${TAR_KINDS[type] ?? "special entry"}; a build holds only regular files and folders.`);
+      if (type === "5" || (type === "0" || type === "7") && name.endsWith("/"))
+        yield { name, dir: true };
+      else if (type === "0" || type === "7")
+        yield { name, dir: false, mode: num(h.subarray(100, 108)) & 511, bytes: data };
+      else
+        throw new Error(
+          `${from}: ${name} is a ${TAR_KINDS[type] ?? "special entry"}; a build holds only regular files and folders.`
+        );
     }
   }
   if (at !== tar.length) throw bad("it ends partway through a header");
@@ -1399,10 +1664,12 @@ function paxRecords(data, bad) {
     const record = data.subarray(space + 1, at + len - 1).toString("utf8"), eq = record.indexOf("=");
     if (eq < 1) throw bad("a pax header is malformed");
     const key = record.slice(0, eq), value = record.slice(eq + 1);
-    if (key.startsWith("GNU.sparse.")) throw bad("sparse files aren't supported; re-pack without --sparse");
+    if (key.startsWith("GNU.sparse."))
+      throw bad("sparse files aren't supported; re-pack without --sparse");
     if (key === "path") out.path = value;
     else if (key === "size") {
-      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw bad("a pax size is malformed");
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
+        throw bad("a pax size is malformed");
       out.size = Number(value);
     }
     at += len;
@@ -1416,12 +1683,13 @@ async function folderZip(path, replace = /* @__PURE__ */ new Map()) {
   async function walk(relative = "") {
     for (const entry of await readdir(join(path, relative), { withFileTypes: true })) {
       if (IGNORED_ENTRY.test(entry.name)) continue;
+      if (!relative && entry.isDirectory() && /^(base-game|decomp)([-.].*)?$/.test(entry.name)) continue;
       const name = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink() || !safeSourcePath(name))
         throw new Error(`Unsafe build path: ${name}`);
       if (entry.isDirectory()) await walk(name);
       else if (entry.isFile()) {
-        if (paths.size >= 2e4) throw new Error("Desktop builds are capped at 20000 files.");
+        if (paths.size >= MAX_FILES) throw new Error(TOO_MANY_FILES);
         const local = join(path, name);
         const bytes = (await lstat(local)).size;
         total += bytes;
@@ -1447,10 +1715,10 @@ async function folderZip(path, replace = /* @__PURE__ */ new Map()) {
 }
 var PLATFORM_NAMES = { windows: "Windows", linux: "Linux", macos: "Mac" };
 var NATIVE_VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}$/;
-async function sendInOrder(count, limit, read, send) {
-  const results = new Array(count), inflight = /* @__PURE__ */ new Set();
+async function sendInOrder(count2, limit, read, send) {
+  const results = new Array(count2), inflight = /* @__PURE__ */ new Set();
   let failed = null;
-  for (let i = 0; i < count && !failed; i++) {
+  for (let i = 0; i < count2 && !failed; i++) {
     while (inflight.size >= limit) await Promise.race(inflight);
     if (failed) break;
     let item;
@@ -1474,32 +1742,45 @@ async function sendInOrder(count, limit, read, send) {
   if (failed) throw failed;
   return results;
 }
-async function fileManifest(file, entries) {
+async function fileManifest(file, entries, saveBlock) {
   const { crc32: crc322 } = await import("node:zlib");
   const files = [], seen = /* @__PURE__ */ new Set();
   for (const e of entries) {
     if (e.dir) continue;
     const z = e.zip;
-    if (!z || z.method !== 0 && z.method !== 8) throw new Error(`${e.name}: compression method ${z?.method}`);
+    if (!z || z.method !== 0 && z.method !== 8)
+      throw new Error(`${e.name}: compression method ${z?.method}`);
     if (seen.has(e.name)) throw new Error(`${e.name}: named twice`);
     seen.add(e.name);
     const header = Buffer.from(await file.slice(z.offset, z.offset + 30).arrayBuffer());
-    if (header.length !== 30 || header.readUInt32LE(0) !== 67324752) throw new Error(`${e.name}: no local header`);
+    if (header.length !== 30 || header.readUInt32LE(0) !== 67324752)
+      throw new Error(`${e.name}: no local header`);
     const start = z.offset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
     if (start + z.compressed > file.size) throw new Error(`${e.name}: data runs past the end`);
     let stream = file.slice(start, start + z.compressed).stream();
     if (z.method === 8) stream = stream.pipeThrough(new DecompressionStream("deflate-raw"));
-    const hash = createHash("sha256");
+    const hash = createHash2("sha256");
+    const pending = [];
+    const blocks = blockHasher(e.bytes, saveBlock && ((hash2, bytes) => pending.push(saveBlock(hash2, bytes))));
     let size = 0, crc = 0;
     for await (const chunk of stream) {
       size += chunk.byteLength;
       if (size > e.bytes) throw new Error(`${e.name}: longer than its directory size`);
       hash.update(chunk);
+      blocks?.update(chunk);
+      if (pending.length) await Promise.all(pending.splice(0));
       if (crc322) crc = crc322(chunk, crc);
     }
     if (size !== e.bytes) throw new Error(`${e.name}: shorter than its directory size`);
-    if (crc322 && crc >>> 0 !== z.crc >>> 0) throw new Error(`${e.name}: CRC-32 differs from the directory`);
-    files.push({ path: e.name, size, crc32: z.crc >>> 0, sha256: hash.digest("hex") });
+    if (crc322 && crc >>> 0 !== z.crc >>> 0)
+      throw new Error(`${e.name}: CRC-32 differs from the directory`);
+    files.push({
+      path: e.name,
+      size,
+      crc32: z.crc >>> 0,
+      sha256: hash.digest("hex"),
+      ...blocks && { blocks: blocks.digest() }
+    });
   }
   return files;
 }
@@ -1521,6 +1802,7 @@ async function uploadNative(input, {
   entryHint,
   defaultSpec,
   defaultSpecFrom,
+  playback,
   site = process.env.YOUGAME_URL || "https://yougame.co",
   token = teamBranch !== void 0 ? process.env.YOUGAME_API_KEY || process.env.YOUGAME_NATIVE_TOKEN : process.env.YOUGAME_NATIVE_TOKEN,
   fetch: request = fetch,
@@ -1542,8 +1824,11 @@ async function uploadNative(input, {
   if (teamBranch !== void 0) {
     const named2 = teamBranchTitle(teamBranch);
     if (!named2)
-      throw new Error(`Name the team branch after what it changes for a player, 3\u201360 characters (e.g. "Fixes Fox's up-B landing lag"; never a commit hash or branch name).`);
-    if (named2.trimmed) warn(`The test build title is over 60 characters; it goes up as "${named2.title}".`);
+      throw new Error(
+        `Name the team branch after what it changes for a player, 3\u201360 characters (e.g. "Fixes Fox's up-B landing lag"; never a commit hash or branch name).`
+      );
+    if (named2.trimmed)
+      warn(`The test build title is over 60 characters; it goes up as "${named2.title}".`);
     teamBranch = named2.title;
   }
   if (sourceUrl === void 0 !== (sourceCommit === void 0))
@@ -1551,12 +1836,26 @@ async function uploadNative(input, {
   if (sourceUrl !== void 0 && teamBranch === void 0)
     throw new Error("--source-url and --source-commit go with --team-branch.");
   if (version !== void 0 && !NATIVE_VERSION_RE.test(version))
-    throw new Error("--version starts with a letter or digit, then letters, digits and . + _ - (up to 40 characters), e.g. 1.2 or v2.0.1.");
-  if (note !== void 0 && teamBranch === void 0) throw new Error("--note goes with --team-branch.");
+    throw new Error(
+      "--version starts with a letter or digit, then letters, digits and . + _ - (up to 40 characters), e.g. 1.2 or v2.0.1."
+    );
+  if (note !== void 0 && teamBranch === void 0)
+    throw new Error("--note goes with --team-branch.");
   if (note !== void 0 && (typeof note !== "string" || note.trim().length > 2e3))
     throw new Error("--note takes plain text, up to 2000 characters.");
   if (from !== void 0 && (!reuse || !/^[0-9a-f-]{36}$/i.test(String(from))))
     throw new Error("--from takes an earlier build's id, without --no-reuse.");
+  let playbackFile;
+  if (playback !== void 0) {
+    const target = await lstat(resolve(String(playback))).catch(() => null);
+    if (!target?.isFile())
+      throw new Error("--playback takes the playback.json file omc-lib's playback check wrote.");
+    if (target.size > PLAYBACK_MAX_BYTES)
+      throw new Error(`--playback: playback.json is over ${PLAYBACK_MAX_BYTES / 1024} KB.`);
+    const read = readPlayback(await readFile(resolve(String(playback)), "utf8"));
+    if (!read.ok) throw new Error(`--playback: ${read.error}`);
+    playbackFile = JSON.parse(await readFile(resolve(String(playback)), "utf8"));
+  }
   let sourceFile = null;
   if (source !== void 0) {
     if (!/\.(?:tar\.gz|tgz)$/i.test(String(source)))
@@ -1573,7 +1872,7 @@ async function uploadNative(input, {
   const inputs = (Array.isArray(input) ? input : [input]).map((p) => resolve(p));
   if (!inputs.length) throw new Error("Pass a build.zip, .tar.gz or folder.");
   let { file, filename, parity } = await archive(inputs);
-  let entries = await listZip(file, 2e4, { requireComplete: true, locators: true });
+  let entries = await listBuildZip(file, { requireComplete: true, locators: true });
   const rewritable = (await Promise.all(inputs.map((p) => lstat(p)))).every((t) => t.isFile());
   const named = entry == null ? null : normalizeZipName(String(entry));
   const strip = flatten && rewritable && !(named !== null && entries.some((e) => !e.dir && e.name === named)) ? loneTopFolder(entries) : null;
@@ -1605,7 +1904,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
   }
   if (strip !== null || added.size) {
     ({ file, filename, parity } = await archive(inputs, { strip, add: added }));
-    entries = await listZip(file, 2e4, { requireComplete: true, locators: true });
+    entries = await listBuildZip(file, { requireComplete: true, locators: true });
     spec = entries.find((e) => !e.dir && e.name === specName);
   }
   if (file.size < 1024 || file.size > 4 * 1024 ** 3)
@@ -1614,6 +1913,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     throw new Error(
       `Add ${specName} beside ${entry} so the app can run it in its Linux sandbox, e.g. {"version": 1, "net": "internet"} (sdk.md lists every key), then run this again.`
     );
+  let specText = null;
   if (spec) {
     let text = await readZipEntry(file, spec, 64 * 1024).then(
       (bytes) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes),
@@ -1631,7 +1931,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
           `${specName}: this build is too big to rename "compatibility" on the way up; write it as "netplay_key" (the name current apps read) and run this again.`
         );
       }
-      entries = await listZip(file, 2e4, { requireComplete: true, locators: true });
+      entries = await listBuildZip(file, { requireComplete: true, locators: true });
       spec = entries.find((e) => !e.dir && e.name === specName);
       text = compatibility.text;
       log(`${specName}: "compatibility" sent as "netplay_key" (the name current apps read).`);
@@ -1643,11 +1943,16 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     } : checkNativeSpec(text, specName);
     if ("refuse" in checked) throw new Error(checked.refuse);
     for (const warning of checked.warnings) warn(warning);
+    specText = text;
   }
+  const online = await onlineLibraryWarning(file, entries, entry, platform, specText);
+  if (online) warn(online);
   if (parity) log(parity);
   if (carried) log(carried);
   const filesPending = manifest ? fileManifest(file, entries).catch((error) => {
-    warn(`Warning: no per-file manifest for this build (${error.message}); it uploads without one.`);
+    warn(
+      `Warning: no per-file manifest for this build (${error.message}); it uploads without one.`
+    );
     return null;
   }) : Promise.resolve(null);
   const headers = { authorization: `Bearer ${token}` };
@@ -1672,7 +1977,8 @@ ${note.trim()}`.slice(0, 2e3) : carried;
         return result;
       } catch (error) {
         if (!(error instanceof TypeError)) throw error;
-        if (!retry || attempt === 3) throw new Error(`The "${route}" request failed: ${errorText(error)}`);
+        if (!retry || attempt === 3)
+          throw new Error(`The "${route}" request failed: ${errorText(error)}`);
         dropped = error;
         warn(`The connection dropped on "${route}" (${errorText(error)}); trying again.`);
         await sleep(attempt * 1e3);
@@ -1703,7 +2009,8 @@ ${note.trim()}`.slice(0, 2e3) : carried;
   try {
     start = await json("start", startBody);
   } catch (error) {
-    if (!sourceOptional || !sourceFile || !/source archive goes with a proposed build/i.test(error.message)) throw error;
+    if (!sourceOptional || !sourceFile || !/source archive goes with a proposed build/i.test(error.message))
+      throw error;
     warn("The site took no source archive with this build; uploading the build without it.");
     sourceFile = null;
     sourceResult = { state: "skipped", reason: "site_refused" };
@@ -1715,16 +2022,19 @@ ${note.trim()}`.slice(0, 2e3) : carried;
   const fromRefused = reuse && from !== void 0 && listing?.from !== from;
   if (reuse && listing && typeof listing.from === "string" && Array.isArray(listing.entries)) {
     const old = new Map(listing.entries.map((e) => [e.n, e]));
+    const byContent = new Map(listing.entries.map((e) => [`${e.c}:${e.z}:${e.m}`, e]));
     const local = [];
     for (const e of entries) {
-      const z = e.zip, o = old.get(e.name);
-      if (!e.dir && z && z.compressed >= REUSE_MIN_ENTRY) big++;
-      if (e.dir || !z || z.compressed < REUSE_MIN_ENTRY || !o || o.c !== z.crc || o.z !== z.compressed || o.m !== z.method)
-        continue;
+      const z = e.zip;
+      if (e.dir || !z || z.compressed < REUSE_MIN_ENTRY) continue;
+      big++;
+      const pathMatch = old.get(e.name);
+      const o = pathMatch && pathMatch.c === z.crc && pathMatch.z === z.compressed && pathMatch.m === z.method ? pathMatch : byContent.get(`${z.crc}:${z.compressed}:${z.method}`);
+      if (!o) continue;
       const header = Buffer.from(await file.slice(z.offset, z.offset + 30).arrayBuffer());
       if (header.length !== 30 || header.readUInt32LE(0) !== 67324752) continue;
       local.push({
-        name: e.name,
+        name: o.n,
         crc: z.crc,
         compressed: z.compressed,
         method: z.method,
@@ -1732,10 +2042,14 @@ ${note.trim()}`.slice(0, 2e3) : carried;
       });
     }
     runs = copyRuns(local, listing);
+    const selected = /^[0-9a-f-]{36}$/i.test(listing.from) ? listing.from : "earlier build";
+    log(`Reuse from ${selected}: ${local.length} of ${big} eligible entries matched.`);
+  } else if (reuse && listing === null) {
+    log("No earlier build listing available. Sending all files.");
   }
   const planned = runs.length;
   async function uploadParts(blob, uploadId, object) {
-    const hash = createHash("sha256");
+    const hash = createHash2("sha256");
     const sendPart = async (part, offset, end, bytes) => {
       const url = new URL("/api/native/upload/part", base);
       url.search = new URLSearchParams({
@@ -1761,7 +2075,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
           body: Buffer.concat(raw),
           segments: formatSegments(segments),
           copied,
-          sha: createHash("sha256").update(bytes).digest("hex")
+          sha: createHash2("sha256").update(bytes).digest("hex")
         };
       }
       for (let attempt = 1; ; attempt++) {
@@ -1780,6 +2094,8 @@ ${note.trim()}`.slice(0, 2e3) : carried;
           });
           const result = await response.json();
           if (reused && typeof result.code === "string" && result.code.startsWith("reuse_")) {
+            const reason = ["reuse_busy", "reuse_failed", "reuse_unavailable", "reuse_mismatch"].includes(result.code) ? result.code : "reuse refused";
+            log(`Part ${part}: ${reason}. Sending this part in full.`);
             if (result.code === "reuse_mismatch" && ++mismatches >= REUSE_MAX_MISMATCHES) runs = [];
             if (result.code === "reuse_unavailable" && ++refusals >= 3) runs = [];
             reused = null;
@@ -1795,9 +2111,11 @@ ${note.trim()}`.slice(0, 2e3) : carried;
           }
           return { partNumber: part, etag: result.etag };
         } catch (error) {
-          const which = `Part ${part} of ${count}${object ? ` (${object} archive)` : ""}`;
+          const which = `Part ${part} of ${count2}${object ? ` (${object} archive)` : ""}`;
           if (reused) {
-            warn(`${which}: the send that reuses the earlier build failed (${errorText(error)}); sending its bytes in full.`);
+            warn(
+              `${which}: the send that reuses the earlier build failed (${errorText(error)}); sending its bytes in full.`
+            );
             reused = null;
             attempt--;
             continue;
@@ -1808,9 +2126,9 @@ ${note.trim()}`.slice(0, 2e3) : carried;
         }
       }
     };
-    const count = Math.ceil(blob.size / start.partBytes);
+    const count2 = Math.ceil(blob.size / start.partBytes);
     const parts = await sendInOrder(
-      count,
+      count2,
       PARALLEL_PARTS,
       async (i) => {
         const offset = i * start.partBytes, end = Math.min(blob.size, offset + start.partBytes);
@@ -1834,10 +2152,15 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     let sourceUpload = null;
     if (sourceFile) {
       try {
-        sourceUpload = { uploadId: start.sourceUploadId, ...await uploadParts(sourceFile, start.sourceUploadId, "source") };
+        sourceUpload = {
+          uploadId: start.sourceUploadId,
+          ...await uploadParts(sourceFile, start.sourceUploadId, "source")
+        };
       } catch (error) {
         if (!sourceOptional) throw error;
-        warn(`The source archive didn't upload (${errorText(error)}); completing the build without it.`);
+        warn(
+          `The source archive didn't upload (${errorText(error)}); completing the build without it.`
+        );
         sourceResult = { state: "skipped", reason: "upload_failed" };
       }
     }
@@ -1850,7 +2173,8 @@ ${note.trim()}`.slice(0, 2e3) : carried;
         parts,
         sha256,
         ...sourceUpload ? { source: sourceUpload } : {},
-        ...files ? { files } : {}
+        ...files ? { files } : {},
+        ...playbackFile !== void 0 ? { playback: playbackFile } : {}
       },
       { retry: true }
     );
@@ -1859,10 +2183,19 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     const noReuse = from !== void 0 && !fromRefused && !reusedBytes ? !Array.isArray(listing?.entries) ? "the site didn't list its files this time" : planned ? "the site didn't copy them this time" : big ? `none of this zip's files of ${byteSize(REUSE_MIN_ENTRY)} or more is unchanged from it` : `every file in this zip is under ${byteSize(REUSE_MIN_ENTRY)}, too small to copy` : null;
     const v = typeof used === "string" && used ? ` (version ${used})` : "";
     if (source !== void 0 && (sourceOptional || result.source && typeof result.source.state === "string"))
-      sourceResult = result.source && typeof result.source.state === "string" ? { state: result.source.state, ...typeof result.source.reason === "string" ? { reason: result.source.reason } : {} } : sourceResult ?? { state: "skipped", reason: "site_refused" };
-    const summary = uploadSummary({ sentBytes: file.size - reusedBytes, reusedBytes, seconds: (Date.now() - startedAt) / 1e3, playable: teamBranch !== void 0 || start.requestBranch === true || result.build?.state === "ready" });
+      sourceResult = result.source && typeof result.source.state === "string" ? {
+        state: result.source.state,
+        ...typeof result.source.reason === "string" ? { reason: result.source.reason } : {}
+      } : sourceResult ?? { state: "skipped", reason: "site_refused" };
+    const summary = uploadSummary({
+      sentBytes: file.size - reusedBytes,
+      reusedBytes,
+      seconds: (Date.now() - startedAt) / 1e3,
+      playable: teamBranch !== void 0 || start.requestBranch === true || result.build?.state === "ready"
+    });
     const done = {
       id: result.build.id,
+      ...result.test ? { test: result.test } : {},
       ...sourceResult ? { source: sourceResult } : {},
       ...reusedBytes ? { reusedBytes, bytes: file.size } : {},
       ...fromRefused ? { fromRefused: true } : {},
@@ -1870,20 +2203,49 @@ ${note.trim()}`.slice(0, 2e3) : carried;
       ...noReuse ? { noReuse } : {},
       ...parity ? { parity } : {},
       ...carried ? { specCarried: carried } : {},
+      ...playbackFile !== void 0 ? {
+        playback: result.playback && typeof result.playback === "object" ? result.playback : { stored: false, error: "the site didn't say" }
+      } : {},
       message: teamBranch !== void 0 ? `ready as the test build "${teamBranch.trim()}"${v}, not the listing's build${who}` : start.requestBranch === true ? start.requestVisible === false ? `uploaded as a test build${v}, but players can't see it yet: this listing shows test builds only with Alpha on, and its owner can turn that on in Manage. The live game doesn't change` : `ready as a test build${v}: signed-in players can try it now. The live game doesn't change until its owner accepts it` : result.build?.state === "ready" ? `the listing's own build${v}: live now${result.auto_live ? " (a GitHub release of a repo its owner linked goes live by itself)" : ""}` : `the listing's own build${v}: ready to go live. Make it live with the make_native_live tool (YouGame MCP), or on Manage \u2192 Desktop builds`
     };
     Object.defineProperty(done, "summary", { value: summary });
     return done;
   } catch (error) {
-    await json("abort", { build: start.build?.id, uploadId: start.uploadId }, { retry: true }).catch(() => {
+    await json(
+      "abort",
+      { build: start.build?.id, uploadId: start.uploadId },
+      { retry: true }
+    ).catch(() => {
     });
     throw error;
   }
 }
+var ONLINE_SCAN_FILE_BYTES = 192 * 1024 ** 2;
+var ONLINE_SCAN_TOTAL_BYTES = 512 * 1024 ** 2;
+async function onlineLibraryWarning(file, entries, entry, platform, specText) {
+  if (specHasSlug(specText)) return null;
+  const byName = new Map(entries.filter((e) => !e.dir).map((e) => [e.name, e]));
+  let budget = ONLINE_SCAN_TOTAL_BYTES, linked = false, fixed = false;
+  for (const name of onlineScanNames([...byName.keys()], entry, platform)) {
+    const e = byName.get(name);
+    if (e.bytes > ONLINE_SCAN_FILE_BYTES || e.bytes > budget) continue;
+    budget -= e.bytes;
+    const bytes = await readZipEntry(file, e, ONLINE_SCAN_FILE_BYTES).catch(() => null);
+    if (!bytes) continue;
+    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    linked ||= buf.includes(ONLINE_LIBRARY_MARK);
+    fixed ||= buf.includes(ONLINE_FIND_FIX_MARK);
+    if (fixed) return null;
+  }
+  return oldOnlineLibraryWarning({ linked, fixed, slug: false });
+}
 function errorText(error) {
   const parts = [];
   for (let e = error, depth = 0; e && depth < 4; e = e.cause, depth++) {
-    const text = [typeof e.code === "string" ? e.code : "", typeof e.message === "string" ? e.message : String(e)].filter(Boolean).join(": ");
+    const text = [
+      typeof e.code === "string" ? e.code : "",
+      typeof e.message === "string" ? e.message : String(e)
+    ].filter(Boolean).join(": ");
     if (text && !parts.includes(text)) parts.push(text);
   }
   return parts.join(" <- ") || String(error);
@@ -1892,7 +2254,10 @@ var http1Agents = { "http:": null, "https:": null };
 function putOverHttp1(url, { method = "PUT", headers = {}, body } = {}) {
   const target = new URL(url);
   const secure = target.protocol === "https:";
-  const agent = http1Agents[target.protocol] ??= new (secure ? HttpsAgent : HttpAgent)({ keepAlive: true, maxSockets: PARALLEL_PARTS });
+  const agent = http1Agents[target.protocol] ??= new (secure ? HttpsAgent : HttpAgent)({
+    keepAlive: true,
+    maxSockets: PARALLEL_PARTS
+  });
   return new Promise((resolveResponse, reject) => {
     const failed = (cause) => reject(new TypeError("fetch failed", { cause }));
     const req = (secure ? httpsRequest : httpRequest)(target, { method, headers, agent }, (res) => {
@@ -1902,10 +2267,16 @@ function putOverHttp1(url, { method = "PUT", headers = {}, body } = {}) {
       res.on("aborted", () => failed(new Error("The site closed the connection mid-answer.")));
       res.on("end", () => {
         const status = res.statusCode ?? 0;
-        if (status >= 300 && status < 400) return failed(new Error(`Unexpected redirect (HTTP ${status}).`));
+        if (status >= 300 && status < 400)
+          return failed(new Error(`Unexpected redirect (HTTP ${status}).`));
         const empty = status === 204 || status === 304;
         try {
-          resolveResponse(new Response(empty ? null : Buffer.concat(chunks), { status, headers: { "content-type": String(res.headers["content-type"] ?? "") } }));
+          resolveResponse(
+            new Response(empty ? null : Buffer.concat(chunks), {
+              status,
+              headers: { "content-type": String(res.headers["content-type"] ?? "") }
+            })
+          );
         } catch (error) {
           failed(error);
         }
@@ -1940,7 +2311,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         "--from": "from",
         "--entry-hint": "entryHint",
         "--default-spec": "defaultSpec",
-        "--default-spec-from": "defaultSpecFrom"
+        "--default-spec-from": "defaultSpecFrom",
+        "--playback": "playback"
       }[args[i]];
       if (args[i] === "--no-reuse") options.reuse = false;
       else if (args[i] === "--flatten") options.flatten = true;
@@ -1949,11 +2321,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       else if (!args[i].startsWith("--")) input.push(args[i]);
       else
         throw new Error(
-          `Usage: node upload-native.mjs --slug <slug> [--entry <path>] [--arch x64|arm64|universal] [--platform windows|linux|macos] [--version <label>] [--source <source.tar.gz>] [--team-branch "<what it changes for a player>" [--note "<what changed. What to test: 1) ... 2) ...>"] [--source-url <repo> --source-commit <hash>]] [--from <earlier build id> | --no-reuse] [--no-manifest] [--flatten] [--entry-hint <path>] [--default-spec <yougame-native.json> [--default-spec-from <label>]] <build.zip | build.tar.gz | build-folder> [more .zip/.tar.gz to merge]
+          `Usage: node upload-native.mjs --slug <slug> [--entry <path>] [--arch x64|arm64|universal] [--platform windows|linux|macos] [--version <label>] [--source <source.tar.gz>] [--team-branch "<what it changes for a player>" [--note "<what changed. What to test: 1) ... 2) ...>"] [--source-url <repo> --source-commit <hash>]] [--from <earlier build id> | --no-reuse] [--no-manifest] [--flatten] [--entry-hint <path>] [--default-spec <yougame-native.json> [--default-spec-from <label>]] [--playback <playback.json>] <build.zip | build.tar.gz | build-folder> [more .zip/.tar.gz to merge]
 Release assets go in as published: a .tar.gz, or several archives (e.g. win64.zip compat-win64.zip), become one zip with every file's bytes and exec bits unchanged.
 A Linux build needs yougame-native.json beside its program at the top of the zip (publish.md, Desktop builds).
 A test build's title and note say in plain words what changes and what to test, never a commit hash or "main @ ..." (publish.md, Titles and descriptions for test builds).
---flatten drops a top folder every file sits in; --entry-hint names the entry to use when the zip has it; --default-spec adds that launch spec when none sits beside the entry.`
+--flatten drops a top folder every file sits in; --entry-hint names the entry to use when the zip has it; --default-spec adds that launch spec when none sits beside the entry.
+--playback sends omc-lib's playback.json (which other builds' recordings this build replays exactly), stored with the build for shared pools.`
         );
     }
     if (!input.length)
@@ -1964,7 +2337,9 @@ A test build's title and note say in plain words what changes and what to test, 
     console.log(`${result.id}: ${result.message}`);
     if (result.source)
       console.log(
-        result.source.state === "attached" ? "Source archive: attached" : `Source archive not attached (${result.source.state}: ${String(result.source.reason ?? "").replace(/[()\n]/g, " ").slice(0, 240)}); the build is unaffected.`
+        result.source.state === "attached" ? "Source archive: attached" : `Source archive not attached (${result.source.state}: ${String(
+          result.source.reason ?? ""
+        ).replace(/[()\n]/g, " ").slice(0, 240)}); the build is unaffected.`
       );
     if (result.source && result.source.state !== "attached" && options.teamBranch !== void 0) {
       console.error(
@@ -1972,17 +2347,27 @@ A test build's title and note say in plain words what changes and what to test, 
       );
       process.exitCode = 1;
     }
+    if (result.playback)
+      console.log(
+        result.playback.stored ? `Playback result stored (${result.playback.profile}/${result.playback.mode}: ${result.playback.proves ? "proves" : "does not prove"} equivalence, ${result.playback.passed} passed, ${result.playback.failed} failed).` : `Playback result not stored (${String(result.playback.error ?? "").replace(/[()\n]/g, " ").slice(0, 240)}); the build is unaffected.`
+      );
     if (result.fromRefused)
       console.log(
         "Reuse of the earlier build you named wasn't available this time, so every byte was sent."
       );
-    if (result.noReuse) console.log(`Nothing reused from the earlier build: ${result.noReuse}, so every byte was sent.`);
+    if (result.noReuse)
+      console.log(
+        `Nothing reused from the earlier build: ${result.noReuse}, so every byte was sent.`
+      );
     for (const old of result.replaced ?? [])
-      console.log(`Replaced build ${old} with ${result.id} on this test-build branch (the old id no longer opens).`);
+      console.log(
+        `Replaced build ${old} with ${result.id} on this test-build branch (the old id no longer opens).`
+      );
     if (result.reusedBytes)
       console.log(
         `Reused ${byteSize(result.reusedBytes)} of ${byteSize(result.bytes)} from an earlier build; sent the rest.`
       );
+    if (result.test) console.log(JSON.stringify(result.test));
     console.log(result.summary);
   } catch (error) {
     console.error(errorText(error));
@@ -1997,6 +2382,7 @@ export {
   loneTopFolder,
   modesProblem,
   nativeCompatibility,
+  onlineLibraryWarning,
   putOverHttp1,
   sendInOrder,
   tarEntries,

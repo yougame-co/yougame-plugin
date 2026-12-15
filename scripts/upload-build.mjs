@@ -13,9 +13,9 @@ var init_supabase = __esm({
 // scripts/upload-build.mjs
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { readdir, stat, readFile, writeFile, mkdtemp, mkdir, open, rm } from "node:fs/promises";
-import { basename, dirname, resolve, join } from "node:path";
-import { tmpdir } from "node:os";
+import { readdir, stat, readFile, writeFile, mkdtemp, mkdir, open, rm, realpath, rename } from "node:fs/promises";
+import { basename, dirname, resolve, join, relative, isAbsolute, sep } from "node:path";
+import { tmpdir, homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { Transform } from "node:stream";
@@ -36,6 +36,7 @@ var ORCA_DELAY_CHOICES = ["auto", ...ORCA_DELAYS];
 var ORCA_DELAY_PICKER = process.env.NODE_ENV === "development";
 
 // src/lib/base-game.ts
+var MAX_BROWSER_DISC_BYTES = 1024 * 1024 * 1024;
 var ROM_PATCH_FORMATS = ["ips", "bps", "ups", "xdelta"];
 function isRomPatchFormat(v) {
   return typeof v === "string" && ROM_PATCH_FORMATS.includes(v);
@@ -452,9 +453,11 @@ var SETTINGS = [
   "github_sync",
   "steering_propose",
   "server_branches",
+  "cup_commentary",
   "native_branches",
   "native_branch_online",
   "native_team_online",
+  "omc_guest_pool",
   "slippi_login",
   "theater",
   "theater_orca",
@@ -594,9 +597,11 @@ var DEFAULTS = {
   upstream_sync: false,
   steering_propose: false,
   server_branches: true,
+  cup_commentary: true,
   native_branches: false,
   native_branch_online: true,
   native_team_online: true,
+  omc_guest_pool: true,
   slippi_login: false,
   engines_auto: false,
   link_games: false,
@@ -956,6 +961,7 @@ async function prepareDesktopFiles(scratch) {
   }
   return { files, package: false };
 }
+var APP_FOLDERS = /^(base-game|decomp)([-.].*)?$/;
 var ZIP_SKIPPED = /(^|\/)(__MACOSX|node_modules|\.git)(\/|$)/;
 async function isZipFile(path) {
   const handle = await open(path, "r");
@@ -1141,10 +1147,11 @@ async function prepareFiles(directory, scratch, opts = {}) {
     paths.push(basename(directory));
     directory = dirname(directory);
   }
-  async function walk(relative = "") {
-    for (const entry2 of await readdir(join(directory, relative), { withFileTypes: true })) {
-      const path = relative ? `${relative}/${entry2.name}` : entry2.name;
+  async function walk(relative2 = "") {
+    for (const entry2 of await readdir(join(directory, relative2), { withFileTypes: true })) {
+      const path = relative2 ? `${relative2}/${entry2.name}` : entry2.name;
       if ([".git", "node_modules", "__MACOSX"].includes(entry2.name)) continue;
+      if (!relative2 && entry2.isDirectory() && APP_FOLDERS.test(entry2.name)) continue;
       if (!entry2.isDirectory() && IGNORED_ENTRY.test(entry2.name)) continue;
       if (entry2.isSymbolicLink()) throw new Error(`Refusing symlink: ${path}. Copy the asset into the build folder first.`);
       if (entry2.isDirectory()) await walk(path);
@@ -1199,8 +1206,27 @@ async function inParallel(items, limit, job) {
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   if (failure) throw failure;
 }
-async function uploadBuild(directory, { token = process.env.YOUGAME_UPLOAD_TOKEN || process.env.YOUGAME_API_KEY, site = process.env.YOUGAME_URL || "https://yougame.co", package: packageOpt = false, desktopApp = false, from } = {}) {
+async function rememberUpload(history, id) {
+  if (!history || !/^[a-f0-9]{32}$/.test(id)) return;
+  await mkdir(dirname(history), { recursive: true, mode: 448 });
+  const pending = history + "." + id;
+  await writeFile(pending, id, { flag: "wx", mode: 384 });
+  await rename(pending, history);
+}
+async function uploadBuild(directory, { token = process.env.YOUGAME_UPLOAD_TOKEN || process.env.YOUGAME_API_KEY, site = process.env.YOUGAME_URL || "https://yougame.co", package: packageOpt = false, desktopApp = false, from, root, historyDir = join(homedir(), ".yougame", "uploads") } = {}) {
   if (desktopApp && (directory || packageOpt)) throw new Error("--desktop-app takes no build folder and cannot be combined with --package.");
+  if (root !== void 0 && !desktopApp) {
+    let inside = false;
+    try {
+      inside = await insideRoot(directory, root);
+    } catch {
+      throw new Error(`${directory} was not found.`);
+    }
+    if (!inside) throw new Error(`${directory} is outside ${root}: this copy of the helper uploads only from that folder.`);
+    const real = await realpath(resolve(root));
+    const fold = (p) => process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p;
+    if (fold(real) !== fold(resolve(root))) throw new Error(`${root} is a link now, not the folder it was: give the folder's own path to --root.`);
+  }
   if (!token) throw new Error("Set YOUGAME_UPLOAD_TOKEN from the MCP upload_token tool, or YOUGAME_API_KEY.");
   const base = new URL(site);
   if (base.username || base.password || base.protocol !== "https:" && !(base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname))) throw new Error("Use HTTPS, or localhost for development.");
@@ -1256,6 +1282,15 @@ async function uploadBuild(directory, { token = process.env.YOUGAME_UPLOAD_TOKEN
   const scratch = await mkdtemp(join(tmpdir(), "yougame-upload-"));
   try {
     let source = desktopApp ? null : resolve(directory);
+    let history;
+    if (source) {
+      const key = createHash("sha256").update(JSON.stringify([base.origin, await realpath(source), packageOpt])).digest("hex");
+      history = join(historyDir, key);
+      if (from === void 0) {
+        const last = await readFile(history, "utf8").catch(() => "");
+        if (/^[a-f0-9]{32}$/.test(last)) from = last;
+      }
+    }
     if (source && (await stat(source)).isFile() && await isZipFile(source)) {
       const unpacked = join(scratch, "zip");
       await mkdir(unpacked);
@@ -1263,14 +1298,14 @@ async function uploadBuild(directory, { token = process.env.YOUGAME_UPLOAD_TOKEN
       source = unpacked;
     }
     const { files, package: pkg } = desktopApp ? await prepareDesktopFiles(scratch) : await prepareFiles(source, scratch, { package: packageOpt });
-    await inParallel(files.filter((file) => !usesParts(file.size)), 4, async (file) => {
+    await inParallel(files.filter((file) => from || !usesParts(file.size)), 4, async (file) => {
       file.sha256 = await sha256Of(file.local);
     });
     const startedAt = Date.now();
     const start = await json("/api/upload/start", { files: files.map(({ path, size }) => ({ path, size })), ...pkg ? { package: true } : {}, ...from ? { reuseFrom: from } : {} });
     const reused = /* @__PURE__ */ new Set();
     if (start.reuse) {
-      await inParallel(reuseBatches(files.filter((file) => !usesParts(file.size)), { maxFiles: REUSE_HELPER_FILES, maxBytes: REUSE_HELPER_BYTES }), REUSE_PARALLEL, async (batch) => {
+      await inParallel(reuseBatches(files, { maxFiles: REUSE_HELPER_FILES, maxBytes: REUSE_HELPER_BYTES }), REUSE_PARALLEL, async (batch) => {
         const answer = await json("/api/upload/reuse", { id: start.uploadId, files: batch.map(({ path, sha256 }) => ({ path, sha256 })) }).catch(() => ({ reused: [] }));
         for (const path of answer.reused) reused.add(path);
       });
@@ -1303,6 +1338,7 @@ async function uploadBuild(directory, { token = process.env.YOUGAME_UPLOAD_TOKEN
       }
     });
     const result = await json("/api/upload/complete", { uploadId: start.uploadId });
+    await rememberUpload(history, start.uploadId).catch(() => {});
     const stats = result.uploadStats ?? { sentBytes: toSend.reduce((sum, file) => sum + file.size, 0), reusedBytes };
     console.error(uploadSummary({ sentBytes: stats.sentBytes, reusedBytes: stats.reusedBytes, seconds: (Date.now() - startedAt) / 1e3 }));
     return reused.size ? { ...result, reusedFiles: reused.size, reusedBytes } : result;
@@ -1310,19 +1346,51 @@ async function uploadBuild(directory, { token = process.env.YOUGAME_UPLOAD_TOKEN
     await rm(scratch, { recursive: true, force: true });
   }
 }
+async function insideRoot(target, root) {
+  const [t, r] = await Promise.all([realpath(resolve(target)), realpath(resolve(root))]);
+  const rel = relative(r, t);
+  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+}
+var SAME_AS_SITE_FLAG = "--same-as-site";
+async function sameAsSite(site, own, fetchImpl = fetch) {
+  try {
+    const response = await fetchImpl(new URL("/upload-build.mjs", site), { redirect: "error" });
+    if (!response.ok) return "unknown";
+    return await response.text() === own ? "same" : "stale";
+  } catch {
+    return "unknown";
+  }
+}
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
-  const fromAt = args.indexOf("--from");
-  const from = fromAt >= 0 ? args.splice(fromAt, 2)[1] : void 0;
+  const take = (flag) => {
+    const at = args.indexOf(flag);
+    if (at < 0) return null;
+    const value = args[at + 1];
+    args.splice(at, 2);
+    return value && !value.startsWith("--") ? value : "";
+  };
+  const fromArg = take("--from");
+  const from = fromArg ?? void 0;
+  const siteArg = take("--site");
+  const tokenArg = take("--token");
+  const rootArg = take("--root");
+  const repeated = ["--from", "--site", "--token", "--root"].some((flag) => args.includes(flag));
+  const sameAsSiteOpt = args.includes(SAME_AS_SITE_FLAG);
   const packageOpt = args.includes("--package");
   const desktopApp = args.includes("--desktop-app");
-  const targets = args.filter((a) => a !== "--package" && a !== "--desktop-app");
-  if (fromAt >= 0 && (!from || from.startsWith("--") || desktopApp) || (desktopApp ? targets.length !== 0 || packageOpt : targets.length !== 1 || targets[0].startsWith("--"))) {
-    console.error("Usage: node upload-build.mjs --desktop-app (no folder), or [--package] [--from <game slug | earlier uploadId>] <build-folder | build.zip | patch-file> (Node 22+). Up to 5 GB per build and 512 MB per file; a file over 100 MB goes up in parts by itself. --from copies files that haven't changed instead of sending them again. Set YOUGAME_UPLOAD_TOKEN or YOUGAME_API_KEY.");
+  const targets = args.filter((a) => a !== "--package" && a !== "--desktop-app" && a !== SAME_AS_SITE_FLAG);
+  if (fromArg !== null && (!from || desktopApp) || siteArg === "" || tokenArg === "" || rootArg === "" || repeated || (desktopApp ? targets.length !== 0 || packageOpt : targets.length !== 1 || targets[0].startsWith("--"))) {
+    console.error("Usage: node upload-build.mjs --desktop-app (no folder), or [--package] [--from <game slug | earlier uploadId>] <build-folder | build.zip | patch-file> (Node 22+). Up to 5 GB per build and 512 MB per file; a file over 100 MB goes up in parts by itself. Reuses unchanged files at the same path automatically. --from selects a different source. Set YOUGAME_UPLOAD_TOKEN or YOUGAME_API_KEY (or pass --token), and YOUGAME_URL (or --site) for a site other than yougame.co. --root <folder> refuses a build outside that folder.");
     process.exitCode = 2;
   } else {
-    try {
-      const result = await uploadBuild(targets[0], { package: packageOpt, desktopApp, from });
+    const site = siteArg || process.env.YOUGAME_URL || "https://yougame.co";
+    const state = sameAsSiteOpt ? await sameAsSite(site, await readFile(fileURLToPath(import.meta.url), "utf8")) : "same";
+    if (state === "stale") {
+      console.error(`This copy of upload-build.mjs is out of date: ${site} serves a newer one. Upload the way upload_token's reply says instead.`);
+      process.exitCode = 3;
+    } else try {
+      const result = await uploadBuild(targets[0], { package: packageOpt, desktopApp, from, site, ...tokenArg ? { token: tokenArg } : {}, ...rootArg ? { root: rootArg } : {} });
       console.log(JSON.stringify(result, null, 2));
       if (result.verdict === "broken") process.exitCode = 1;
     } catch (error) {
@@ -1334,12 +1402,15 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 export {
   DESKTOP_APP_MANIFEST,
   DESKTOP_APP_PAGE,
+  SAME_AS_SITE_FLAG,
   compatibilityProblem,
+  insideRoot,
   isZipFile,
   modesProblem,
   prepareDesktopFiles,
   prepareFiles,
   rankedProblem,
+  sameAsSite,
   unpackZip,
   uploadBuild
 };

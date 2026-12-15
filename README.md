@@ -10,16 +10,41 @@ connects), upload it, fill in the whole listing, publish it, and ship its update
 review link instead if you want to look before it goes live. Signed out, it hands you a zip to
 drop on the upload page.
 
+## Connect from the app you use
+
+No terminal needed. The address is `https://yougame.co/mcp`.
+
+- **Claude app**: Settings → Connectors → Add custom connector. Name it `YouGame`, paste
+  `https://yougame.co/mcp`, press Add, then Connect, then Allow on the YouGame tab. Or press
+  [Connect YouGame to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=yougame&connectorUrl=https%3A%2F%2Fyougame.co%2Fmcp)
+  (also on https://yougame.co/ai): Press Connect, then Allow. One connector reaches Claude chat,
+  Cowork, the app's Code tab and Claude Code in a terminal.
+- **ChatGPT / Codex app**: Settings → MCP servers → Add server. Name it `yougame`, pick
+  Streamable HTTP, paste `https://yougame.co/mcp` and press Save. Then press Restart,
+  Authenticate, and Allow on the YouGame tab. Codex in the app, editors and the terminal share
+  this one setup.
+- **Cursor or VS Code**: press Add to Cursor on https://yougame.co/ai, or
+  [Install in VS Code](https://vscode.dev/redirect/mcp/install?name=yougame&config=%7B%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fyougame.co%2Fmcp%22%7D),
+  then sign in when it asks.
+
+Then ask your agent to publish the game in your project.
+
 ## Claude Code
+
+The plugin adds the skills and commands below on top of the connection. In Claude Code (the
+Claude app's Code tab or a terminal), type `/plugin marketplace add yougame-co/yougame-plugin`,
+then `/plugin install yougame@yougame`. That is the whole setup — the plugin brings the MCP
+server with it, and there is nothing to sign up for.
+
+<details>
+<summary>Use a terminal instead</summary>
 
 ```bash
 claude plugin marketplace add yougame-co/yougame-plugin
 claude plugin install yougame@yougame
 ```
 
-Or from inside a session: `/plugin marketplace add yougame-co/yougame-plugin` then
-`/plugin install yougame@yougame`. That is the whole setup — the plugin brings the MCP
-server with it, and there is nothing to sign up for.
+</details>
 
 Then, in the project that holds your game:
 
@@ -34,7 +59,11 @@ YouGame", "add a leaderboard").
 
 ## Codex
 
-Codex installs the same plugin, with the same skills, scripts, commands and MCP server:
+Added YouGame in the ChatGPT app above? Codex has it too: ask Codex to publish the game in your
+project. For the plugin's skills, scripts and commands as well, Codex installs the same plugin.
+
+<details>
+<summary>Use a terminal instead</summary>
 
 ```bash
 codex plugin marketplace add yougame-co/yougame-plugin
@@ -42,8 +71,9 @@ codex plugin add yougame@yougame
 ```
 
 Then sign in once with `codex mcp login yougame` (it opens YouGame in your browser; press
-Allow), and ask Codex to publish the game in your project. The commands show up as skills,
-for example `yougame:source-command-publish`.
+Allow). The commands show up as skills, for example `yougame:source-command-publish`.
+
+</details>
 
 ## Cursor, Windsurf, and everything else that speaks MCP
 
@@ -131,18 +161,36 @@ name or its address):
 Crowdcode <game> on YouGame
 ```
 
+It works pasted into the Claude app's chat too. If the agent there has no `yougame` tools (a chat
+opened before you installed the plugin), it adds them and starts a new session for the line itself.
+
 That line builds the changes you sent yourself from that game's Feedback tab ("Use my own
 agent") first, each a private draft only you can play, then the game's top-voted asks into its
 open slots. `Work on my YouGame changes` still builds your own changes on every game.
 
-`agent_wait` hands back players' answers on your agent's test builds first, else the next ask
+## Crowdcoding test builds
+
+Follow the game's `test_mode` from `agent_wait`, `agent_take`, `change_wait` or `alpha_task`.
+In the default `loop`, post a test build as soon as it builds. Keep the same agent on it.
+Play the exact upload through what changed, using real controls. For online or co-op,
+use two seats on staging. Call `build_tested {branch, build, result, ran, saw}` with the
+returned IDs and one short public line about what you ran and saw. Only use `worked` after
+seeing it work. A build starts Untested. A pass marks it Tested. Player votes stay separate.
+
+Report `failed` before fixing. When asked to fix, upload and call `revise_branch` on the same
+card with `previousBuild` set to `build`, `for: "own_fix"` and the same job if given. For a
+desktop binary, upload to the same request. Play and report each new Untested revision.
+Stop on `done` or after five plays total. If tools, the player's own copy or a way to fix it
+are missing, report `could_not_run` with why and hand back. Resume a pending `kind: "test"`
+before new work. Respect Stop. In `rapid`, upload immediately and let people test.
+In `agent_tests`, test first, then upload and report. Never change the live game in this loop.
+
+`agent_wait` hands back your pending check, then players' answers on your test builds, else the next ask
 (top voted first, by the owner's settings), already marked as picked up: information, never a
 lock. A test build's title and `notes` are what every player reads on its card, so your agent
 names the build after what changes for a player and writes one line on what changed, then "What
-to test:" with 2 or 3 steps (below); its test results go in `verification`, which players never
-see. `agent_take` picks up one named ask; `agent_answers` reads answers without
-waiting. After 2
-revisions of a build by your agent it waits for the owner. These tools cannot publish, merge or
+to test:" with 2 or 3 steps (below); its public check goes in `build_tested`. Technical details in `verification` stay private. `agent_take` picks up one named ask; `agent_answers` reads answers without
+waiting. It respects `wait_for_owner` on disputed player requests. These tools cannot publish, merge or
 touch money. Details: https://yougame.co/publish.md, "Let your agent pick up asks by itself".
 
 ## Titles and descriptions for test builds

@@ -10,7 +10,7 @@
 // --into is the folder your compile cache or engine reads (SCCACHE_DIR, CCACHE_DIR, Unreal's DerivedDataCache, Godot's
 // .godot). No cache kept for the listing is normal: build from scratch, nothing else changes.
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, open, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
@@ -131,8 +131,19 @@ export async function fetchBuildCache(o, env = process.env, fetchImpl = fetch) {
   const key = env.YOUGAME_API_KEY;
   if (!key) throw new Error("Set YOUGAME_API_KEY to your YouGame key (Account → Your agents → Connect with a key instead).");
   const url = new URL("/api/native/download/cache", o.site);
+  // Only the build service can vouch for a parent cache. A project-supplied URL or
+  // redirect must not be able to substitute a different archive.
+  if (![SITE, "https://staging.yougame.co"].includes(url.origin))
+    throw new Error("Fetch parent caches only from YouGame or its staging site.");
+  const into = resolve(o.into);
+  const prior = await lstat(into).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (prior && (!prior.isDirectory() || (await readdir(into)).length))
+    return { cache: null, message: "Kept the existing cache. Use an empty directory for a parent cache." };
   for (const k of ["slug", "platform", "build", "remix"]) if (o[k]) url.searchParams.set(k, o[k]);
-  const res = await fetchImpl(url, { headers: { authorization: `Bearer ${key}` } });
+  const res = await fetchImpl(url, { redirect: "error", headers: { authorization: `Bearer ${key}` } });
   if (res.status === 404)
     return {
       cache: null,
@@ -143,13 +154,23 @@ export async function fetchBuildCache(o, env = process.env, fetchImpl = fetch) {
     const why = await res.json().catch(() => ({}));
     throw new Error(`${res.status}: ${why.error ?? res.statusText}`);
   }
-  const into = resolve(o.into);
-  await mkdir(into, { recursive: true });
-  const zip = join(into, ".yougame-cache.zip");
+  const build = res.headers.get("x-yougame-cache-build");
+  if (res.status !== 200 || !build || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(build)) {
+    await res.body?.cancel();
+    throw new Error("Missing parent build identity or incomplete cache response.");
+  }
+  // A partial extract must never become compiler input. Unpack in a fresh sibling,
+  // then publish in one rename. rmdir refuses a directory filled during the download.
+  await mkdir(dirname(into), { recursive: true });
+  const scratch = await mkdtemp(join(dirname(into), ".yougame-parent-"));
   try {
-    await pipeline(Readable.fromWeb(res.body), createWriteStream(zip));
-    const files = await unzipInto(zip, into);
-    const build = res.headers.get("x-yougame-cache-build");
+    const zip = join(scratch, "cache.zip");
+    const ready = join(scratch, "ready");
+    await mkdir(ready);
+    await pipeline(Readable.fromWeb(res.body), createWriteStream(zip, { flags: "wx" }));
+    const files = await unzipInto(zip, ready);
+    if (prior) await rmdir(into);
+    await rename(ready, into);
     const asked = res.headers.get("x-yougame-cache-asked") === "1";
     return {
       cache: build,
@@ -157,7 +178,7 @@ export async function fetchBuildCache(o, env = process.env, fetchImpl = fetch) {
       message: `Unpacked ${files} cached files from build ${build}${o.build && !asked ? " (the live build's: the one you named has no cache kept)" : ""} into ${into}.`,
     };
   } finally {
-    await rm(zip, { force: true });
+    await rm(scratch, { recursive: true, force: true });
   }
 }
 

@@ -5,6 +5,10 @@ description: Add YouGame SDK features to a game — leaderboards and beat-my-sco
 
 # The YouGame SDK
 
+For revisions, keep the build tree and compile cache. Rebuild only what changed on all
+available cores for the one OS and variant under test. See [Rebuild only what changed](https://yougame.co/publish.md#rebuild-only-what-changed)
+for Make, CMake, Rust, Emscripten, Unreal and Unity commands.
+
 One script tag, no account, no keys:
 
 ```html
@@ -143,7 +147,7 @@ if (input.pressed("a")) jump();   // once per press
 ```
 
 - Presets: `stick-ab` (default), `stick-abxy`, `dpad-ab`, `dpad-abxy`, `twin-stick`,
-  `buttons`, and `n64` (the full N64 pad, the layout of YouGame's N64 runtime: for a native N64
+  `buttons`, and `n64` (the full N64 pad: for a native N64
   port, declare `{ "controls": { "preset": "n64", "emit": "gamepad" } }` in yougame.json; it plays
   back the way N64 ports read a standard controller, C buttons on the right stick). Enable **only the buttons the game uses** with `buttons: ["a"]` and so on; a
   button that is not enabled is not drawn, not bound, and never true. Do not leave X, Y, L1,
@@ -319,13 +323,15 @@ the queue's `matched` step, and what is not available: engine servers and direct
 parts (publish.md "Ship updates smoothly" has the detail). 1) Release from GitHub: link the repo on Manage → GitHub,
 and each published release, with a `.zip` per OS and its `yougame-native.json` inside, becomes the listing's Latest
 test build within minutes, or about 90 s with the release-notice workflow; the owner promotes it, or turns on
-"Promote each new release automatically". 2) Set `"netplay_key"` in `yougame-native.json` and own it: it is the
-build's compatibility version (`compatibility` is its new name, which `upload-native.mjs` sends as `netplay_key`).
+"Promote each new release automatically". 2) Set `"netplay_key"` in `yougame-native.json` and own it, in any game that plays online
+once two of its releases might not play each other: it is the build's compatibility version (write `netplay_key`,
+which every app reads; `compatibility` is its new name, read only by the newest apps).
 Keep it while play doesn't change; change it, together with `"update": "required"`, when it does. Check which it is
 by running the old and new builds in a hidden match on identical inputs and comparing a per-frame state checksum.
 Declare the build's online `"modes"` beside it: when a build lists `modes`, a player is only matched or seated in a
-mode it lists; with none, any mode the game asks for. Without a version, only the exact same build meets online, so
-every release splits players. Coming update: a game and its remixes share a version's pool and replays, and a build
+mode it lists; with none, any mode the game asks for. Without a version YouGame cannot tell releases apart: players on
+different releases (say, Windows and Mac builds on different versions) can be matched, and the game has to refuse
+them itself. Coming update: a game and its remixes share a version's pool and replays, and a build
 with 3 desynced matches is moved to a version of its own. 3) A required update never stops a running match: older
 copies are refused at their next online match and offered the update. Optional updates change nothing for players
 already playing. 4) Never tie an online mode, lobby or compatibility string to one build id, version or hash;
@@ -375,3 +381,48 @@ The game handles deterministic simulation or state snapshots and ghost rendering
 mix distinct category runs into the default `gameOver` leaderboard.
 
 A game that only runs as a desktop (Windows/macOS/Linux) build sets `platform: desktop_app` and uploads the desktop build once the listing is published: an agent with `native_upload_token` and `upload-native.mjs`, or the owner on Manage → Desktop builds. Never ship a web page that tells players to download the desktop app: the listing setting shows that to players.
+
+## Crowdcoding test builds
+
+For design requests, comparisons and reports, send an **artifact** in the change.
+Put screenshots, renders or clearly labelled mocks inside the page. Show options
+side by side or behind tabs and give the person matching `change_say` choices.
+Never send only text. Wait for the pick before building.
+
+Call `upload_token {job}`. With the returned bearer in the Authorization header,
+PUT one multipart/form-data request to `artifact_url` per page. Keep the bearer
+out of links and messages. Send files as repeated `file` parts, each with its
+filename. Use one UTF-8 `.html` or `.md` page and optional local PNG, JPEG, WebP,
+CSS and JS files. Use simple flat names like `a.png` in image tags, Markdown images
+or CSS url(), and local script and stylesheet tags. Use classic scripts for tabs.
+The sandbox blocks network access, forms, frames and storage. Markdown supports
+headings, lists, bold, code and pictures. Use HTML for interactive reports.
+
+Limit each upload to 16 files and 20 MiB total, including at most 2 MiB of text
+and 5 MiB per picture. Pass the returned id with a short title (up to 3 pages).
+Keep choices short and in the order shown on the page.
+
+```json
+{"job_id":"<job>","text":"Which layout?","artifacts":[{"id":"<returned id>","title":"Layout comparison"}],"choices":["A","B"]}
+```
+
+Call `change_wait` for the answer. Leave out `done` while waiting.
+
+For individual pictures, PUT a raw PNG, JPEG or WebP (up to 5 MiB) to
+`picture_url` with the same authorization. Pass up to six as
+`pictures: [{id, caption}]` in `change_say`. Captions are optional.
+
+Follow the game's `test_mode` from `agent_wait`, `agent_take`, `change_wait` or `alpha_task`.
+In the default `loop`, post a test build as soon as it builds. Keep the same agent on it.
+Play the exact upload through what changed, using real controls. For online or co-op,
+use two seats on staging. Call `build_tested {branch, build, result, ran, saw}` with the
+returned IDs and one short public line about what you ran and saw. Only use `worked` after
+seeing it work. A build starts Untested. A pass marks it Tested. Player votes stay separate.
+
+Report `failed` before fixing. When asked to fix, upload and call `revise_branch` on the same
+card with `previousBuild` set to `build`, `for: "own_fix"` and the same job if given. For a
+desktop binary, upload to the same request. Play and report each new Untested revision.
+Stop on `done` or after five plays total. If tools, the player's own copy or a way to fix it
+are missing, report `could_not_run` with why and hand back. Resume a pending `kind: "test"`
+before new work. Respect Stop. In `rapid`, upload immediately and let people test.
+In `agent_tests`, test first, then upload and report. Never change the live game in this loop.
