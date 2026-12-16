@@ -527,6 +527,42 @@ var NATIVE_SCAN_MAX_TEXT = 16 * 1024 * 1024;
 var NATIVE_UPLOAD_MAX_ENTRIES = 5e4;
 var NATIVE_UPLOAD_MAX_DIRECTORY = 8 * 1024 * 1024;
 
+// src/lib/linked-file-spec.ts
+function stagePath(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 260 && !value.includes("..") && /^[A-Za-z0-9 ._\/-]+$/.test(value) && value.split("/").every((part) => !!part.trim() && part !== "." && !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
+}
+function linkedSource(value) {
+  if (typeof value !== "string") return null;
+  const parts = /^(%APPDATA%|%LOCALAPPDATA%|~|\$XDG_CONFIG_HOME|\$HOME)\/(.+)$/.exec(value.replaceAll("\\", "/"));
+  return parts && stagePath(parts[2]) ? { root: parts[1], relative: parts[2] } : null;
+}
+function linkedFilesProblem(raw) {
+  if (!Array.isArray(raw) || raw.length > 4) return "linked_files must be an array of at most 4 entries";
+  const ids = /* @__PURE__ */ new Set();
+  const targets = /* @__PURE__ */ new Set();
+  for (const [i, item] of raw.entries()) {
+    const field = `linked_files[${i}]`;
+    if (!item || typeof item !== "object" || Array.isArray(item) || Object.keys(item).some((k) => !["id", "label", "find", "to"].includes(k)))
+      return `${field} must contain only id, label, find and to`;
+    const { id, label: label2, find, to } = item;
+    if (typeof id !== "string" || !/^[a-z0-9-]{1,32}$/.test(id) || ids.has(id))
+      return `${field}.id must be unique, 1 to 32 lowercase letters, digits or hyphens`;
+    if (typeof label2 !== "string" || !label2.trim() || [...label2].length > 40 || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(label2))
+      return `${field}.label must be 1 to 40 printable characters`;
+    if (!stagePath(to) || targets.has(to.toLowerCase()))
+      return `${field}.to must be a unique relative file path without ..`;
+    if (!find || typeof find !== "object" || Array.isArray(find))
+      return `${field}.find must be an object with windows, macos or linux paths`;
+    for (const [os, paths] of Object.entries(find)) {
+      if (!["windows", "macos", "linux"].includes(os) || !Array.isArray(paths) || !paths.every((p) => linkedSource(p)))
+        return `${field}.find expects windows, macos or linux arrays of paths under %APPDATA%, %LOCALAPPDATA%, ~, $XDG_CONFIG_HOME or $HOME`;
+    }
+    ids.add(id);
+    targets.add(to.toLowerCase());
+  }
+  return null;
+}
+
 // src/lib/native-launch-spec.ts
 var LAUNCH_SPEC_FILE = "yougame-native.json";
 var DIRECT_UA_TOKEN = "YouGameDirect/1";
@@ -554,6 +590,7 @@ var BASE_COPY_UA_TOKEN = "YouGameBaseCopy/1";
 var NETPLAY_KEY_UA_TOKEN = "YouGameNetplayKey/1";
 var DECLARED_MODES_UA_TOKEN = "YouGameDeclaredModes/1";
 var DOLPHIN_PORTS_UA_TOKEN = "YouGameDolphinPorts/1";
+var LINKED_FILES_UA_TOKEN = "YouGameLinkedFiles/1";
 var MAX_EXTRA_DISCS = 4;
 var DISC_SLOT = /^[a-z][a-z0-9-]{0,15}$/;
 var MAX_DISC_FILES = 256;
@@ -654,9 +691,6 @@ function onlineHostsOf(raw) {
   if (onlineHostsProblem(raw) !== null) return null;
   const o = raw;
   return { hosts: [...o.hosts], ...o.p2p === true ? { p2p: true } : {} };
-}
-function stagePath(value) {
-  return typeof value === "string" && value.length > 0 && value.length <= 260 && !value.includes("..") && /^[A-Za-z0-9 ._\/-]+$/.test(value) && value.split("/").every((part) => !!part.trim() && part !== "." && !/[. ]$/.test(part) && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
 }
 var MAX_GENERATED = 8;
 function generatedPath(value) {
@@ -807,7 +841,7 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: `${LAUNCH_SPEC_FILE} must be an object` };
   const o = raw;
   const nativeKnobs = userAgent.split(/\s+/).includes(NATIVE_KNOBS_UA_TOKEN);
-  for (const k of Object.keys(o)) if (!["version", "args", "cwd", "disc", "modPatch", "embed", "controllers", "net", "memoryMb", "netplay_key", "compatibility", "update", "modes", "status", "account", "ranked", ...userAgent.split(/\s+/).includes(DIRECT_UA_TOKEN) ? ["direct"] : [], ...userAgent.split(/\s+/).includes(STEAM_BASE_UA_TOKEN) ? ["base", "folders", "children"] : [], ...nativeKnobs ? ["wholeBuild", "appDlls"] : [], ...userAgent.split(/\s+/).includes(WRITABLE_COPY_UA_TOKEN) ? ["writableCopy"] : [], ...userAgent.split(/\s+/).includes(PREPARE_UA_TOKEN) ? ["prepare"] : [], ...userAgent.split(/\s+/).includes(STAGE_AT_EXE_UA_TOKEN) ? ["stageAt"] : [], ...userAgent.split(/\s+/).includes(LAUNCH_ENV_UA_TOKEN) ? ["env"] : [], ...userAgent.split(/\s+/).includes(BASE_COPY_UA_TOKEN) ? ["baseCopy"] : [], ...userAgent.split(/\s+/).includes(EXTERNAL_BUILD_UA_TOKEN) ? ["stage", "derived", "licence"] : userAgent.split(/\s+/).includes(HOSTED_ROM_UA_TOKEN) ? ["stage"] : [], ...userAgent.split(/\s+/).includes(MULTI_DISC_UA_TOKEN) ? ["discs"] : [], ...userAgent.split(/\s+/).includes(GENERATED_UA_TOKEN) ? ["generated"] : [], ...userAgent.split(/\s+/).includes(FRIENDS_UA_TOKEN) ? ["friends"] : [], ...userAgent.split(/\s+/).includes(ONLINE_HOSTS_UA_TOKEN) ? ["online"] : [], ...userAgent.split(/\s+/).includes(DOLPHIN_PORTS_UA_TOKEN) ? ["dolphinPorts"] : []].includes(k)) return { error: `unknown field "${k}"` };
+  for (const k of Object.keys(o)) if (!["version", "linked_files", "args", "cwd", "disc", "modPatch", "embed", "controllers", "net", "memoryMb", "netplay_key", "compatibility", "update", "modes", "status", "account", "ranked", ...userAgent.split(/\s+/).includes(DIRECT_UA_TOKEN) ? ["direct"] : [], ...userAgent.split(/\s+/).includes(STEAM_BASE_UA_TOKEN) ? ["base", "folders", "children"] : [], ...nativeKnobs ? ["wholeBuild", "appDlls"] : [], ...userAgent.split(/\s+/).includes(WRITABLE_COPY_UA_TOKEN) ? ["writableCopy"] : [], ...userAgent.split(/\s+/).includes(PREPARE_UA_TOKEN) ? ["prepare"] : [], ...userAgent.split(/\s+/).includes(STAGE_AT_EXE_UA_TOKEN) ? ["stageAt"] : [], ...userAgent.split(/\s+/).includes(LAUNCH_ENV_UA_TOKEN) ? ["env"] : [], ...userAgent.split(/\s+/).includes(BASE_COPY_UA_TOKEN) ? ["baseCopy"] : [], ...userAgent.split(/\s+/).includes(EXTERNAL_BUILD_UA_TOKEN) ? ["stage", "derived", "licence"] : userAgent.split(/\s+/).includes(HOSTED_ROM_UA_TOKEN) ? ["stage"] : [], ...userAgent.split(/\s+/).includes(MULTI_DISC_UA_TOKEN) ? ["discs"] : [], ...userAgent.split(/\s+/).includes(GENERATED_UA_TOKEN) ? ["generated"] : [], ...userAgent.split(/\s+/).includes(FRIENDS_UA_TOKEN) ? ["friends"] : [], ...userAgent.split(/\s+/).includes(ONLINE_HOSTS_UA_TOKEN) ? ["online"] : [], ...userAgent.split(/\s+/).includes(DOLPHIN_PORTS_UA_TOKEN) ? ["dolphinPorts"] : []].includes(k)) return { error: `unknown field "${k}"` };
   if (o.version !== 1) return { error: "version must be 1" };
   if (o.cwd !== void 0 && o.cwd !== "build" && o.cwd !== "data") return { error: 'cwd must be "build" or "data"' };
   if (o.netplay_key !== void 0 && (typeof o.netplay_key !== "string" || !/^[a-z0-9][a-z0-9._-]{0,39}$/.test(o.netplay_key)))
@@ -1026,6 +1060,10 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
     const problem = onlineHostsProblem(o.online);
     if (problem) return { error: problem };
   }
+  if (o.linked_files !== void 0) {
+    const problem = linkedFilesProblem(o.linked_files);
+    if (problem) return { error: problem };
+  }
   if (o.dolphinPorts !== void 0) {
     const problem = dolphinPortsProblem(o.dolphinPorts, o.writableCopy === true);
     if (problem) return { error: problem };
@@ -1033,8 +1071,11 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
   const memoryMb = o.memoryMb === void 0 ? 4096 : o.memoryMb;
   if (typeof memoryMb !== "number" || !Number.isInteger(memoryMb) || memoryMb < 512 || memoryMb > 16384) return { error: "memoryMb must be a whole number from 512 to 16384" };
   return { spec: {
-    cwd: o.cwd ?? "build",
+    // Not declared: beside the program, except a spec that stages files into {data} (a cartridge, portable.txt) and
+    // looks them up by name there, as every staged recipe did before the default moved (19 GitHub runner pins).
+    cwd: o.cwd ?? (o.stage !== void 0 && o.stageAt !== "exe" ? "data" : "build"),
     ...o.cwd !== void 0 ? { cwdDeclared: true } : {},
+    ...o.linked_files !== void 0 ? { linked_files: o.linked_files } : {},
     args,
     disc,
     ...o.netplay_key !== void 0 || o.compatibility !== void 0 || o.update !== void 0 ? { netplayMeta: true } : {},
@@ -1073,7 +1114,7 @@ function parseLaunchSpec(text, userAgent = "", siteUrl) {
     ...o.dolphinPorts !== void 0 ? { dolphinPorts: o.dolphinPorts } : {}
   } };
 }
-var APP_PARSE_TOKENS = `${DIRECT_UA_TOKEN} ${STEAM_BASE_UA_TOKEN} ${NATIVE_KNOBS_UA_TOKEN} ${MOD_PATCH_7Z_UA_TOKEN} ${MOD_AUTHOR_PAGE_UA_TOKEN} ${EXTERNAL_BUILD_UA_TOKEN} ${EXTERNAL_MAC_UA_TOKEN} ${MULTI_DISC_UA_TOKEN} ${HOSTED_ROM_UA_TOKEN} ${DISC_FILES_UA_TOKEN} ${DISC_FILES_2_UA_TOKEN} ${OWN_COPY_STAGE_UA_TOKEN} ${ROM_STAGE_2_UA_TOKEN} ${WRITABLE_COPY_UA_TOKEN} ${PREPARE_UA_TOKEN} ${STAGE_AT_EXE_UA_TOKEN} ${LAUNCH_ENV_UA_TOKEN} ${BASE_COPY_UA_TOKEN} ${NETPLAY_KEY_UA_TOKEN} ${DECLARED_MODES_UA_TOKEN} ${GENERATED_UA_TOKEN} ${FRIENDS_UA_TOKEN} ${ACCOUNT_HANDOVER_UA_TOKEN} ${ONLINE_HOSTS_UA_TOKEN} ${DOLPHIN_PORTS_UA_TOKEN}`;
+var APP_PARSE_TOKENS = `${DIRECT_UA_TOKEN} ${STEAM_BASE_UA_TOKEN} ${NATIVE_KNOBS_UA_TOKEN} ${MOD_PATCH_7Z_UA_TOKEN} ${MOD_AUTHOR_PAGE_UA_TOKEN} ${EXTERNAL_BUILD_UA_TOKEN} ${EXTERNAL_MAC_UA_TOKEN} ${MULTI_DISC_UA_TOKEN} ${HOSTED_ROM_UA_TOKEN} ${DISC_FILES_UA_TOKEN} ${DISC_FILES_2_UA_TOKEN} ${OWN_COPY_STAGE_UA_TOKEN} ${ROM_STAGE_2_UA_TOKEN} ${WRITABLE_COPY_UA_TOKEN} ${PREPARE_UA_TOKEN} ${STAGE_AT_EXE_UA_TOKEN} ${LAUNCH_ENV_UA_TOKEN} ${BASE_COPY_UA_TOKEN} ${NETPLAY_KEY_UA_TOKEN} ${DECLARED_MODES_UA_TOKEN} ${GENERATED_UA_TOKEN} ${FRIENDS_UA_TOKEN} ${ACCOUNT_HANDOVER_UA_TOKEN} ${ONLINE_HOSTS_UA_TOKEN} ${DOLPHIN_PORTS_UA_TOKEN} ${LINKED_FILES_UA_TOKEN}`;
 
 // src/lib/native-spec-check.ts
 function specNameFor(entry) {
@@ -1448,6 +1489,7 @@ function nativeCompatibility(text, name = "yougame-native.json") {
 }
 var ARCHIVE_LITTER = /(^|\/)__MACOSX(\/|$)|(^|\/)\._[^/]*$/;
 var PARALLEL_PARTS = 4;
+var PARALLEL_REUSE = 8;
 var MAX_FOLDER_BYTES = 1024 ** 3;
 var MAX_FOLDER_FILE_BYTES = 1.5 * 1024 ** 3;
 var FOLDER_LIMIT_MESSAGE = "Folder uploads allow at most 1 GB total and 1.5 GB per file. Zip the build first and pass the .zip instead.";
@@ -1742,6 +1784,66 @@ async function sendInOrder(count2, limit, read, send) {
   if (failed) throw failed;
   return results;
 }
+async function sendNativeParts(blob, partBytes, getRuns, send) {
+  const hash = createHash2("sha256");
+  let available = PARALLEL_PARTS;
+  const waiting = [];
+  const acquire = async () => {
+    if (available) available--;
+    else await new Promise((resolve2) => waiting.push(resolve2));
+  };
+  const release = () => {
+    if (waiting.length) waiting.shift()();
+    else available++;
+  };
+  const parts = await sendInOrder(
+    Math.ceil(blob.size / partBytes),
+    getRuns().length ? PARALLEL_REUSE : PARALLEL_PARTS,
+    async (i) => {
+      const start = i * partBytes, end = Math.min(blob.size, start + partBytes);
+      const slice = blob.slice(start, end), runs = getRuns();
+      const segments = runs.length ? partSegments(runs, start, end) : [];
+      if (segments.length && segments.every((s) => s.kind === "c")) {
+        const partHash = createHash2("sha256");
+        for await (const chunk of slice.stream()) {
+          hash.update(chunk);
+          partHash.update(chunk);
+        }
+        return { slice, segments, sha: partHash.digest("hex") };
+      }
+      await acquire();
+      try {
+        const bytes = Buffer.from(await slice.arrayBuffer());
+        hash.update(bytes);
+        return { bytes, segments };
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
+    async (i, { slice, segments, sha, bytes }) => {
+      if (!bytes) {
+        if (getRuns().length) {
+          const copied = await send(i + 1, segments, null, sha);
+          if (copied) return copied;
+        }
+        await acquire();
+      }
+      try {
+        if (!bytes) {
+          bytes = Buffer.from(await slice.arrayBuffer());
+          if (createHash2("sha256").update(bytes).digest("hex") !== sha)
+            throw new Error("The build changed during upload.");
+          segments = [];
+        }
+        return await send(i + 1, getRuns().length ? segments : [], bytes);
+      } finally {
+        release();
+      }
+    }
+  );
+  return { parts, sha256: hash.digest("hex") };
+}
 async function fileManifest(file, entries, saveBlock) {
   const { crc32: crc322 } = await import("node:zlib");
   const files = [], seen = /* @__PURE__ */ new Set();
@@ -1968,6 +2070,10 @@ ${note.trim()}`.slice(0, 2e3) : carried;
         });
         const result = await response.json();
         if (!response.ok) {
+          if (dropped && body.source && (response.status === 409 || response.status === 401))
+            throw new Error(
+              `Source archive not confirmed for build ${body.build} after the connection dropped. Check the build and attach its source before publishing.`
+            );
           if (dropped && (response.status === 409 || response.status === 401))
             throw new Error(
               `The connection dropped while the site was finishing this upload (${errorText(dropped)}), and it now reports the upload closed or its connection ended, so it most likely finished. Check the game's builds (my_games, or Manage \u2192 Desktop builds) before uploading again.`
@@ -1985,8 +2091,6 @@ ${note.trim()}`.slice(0, 2e3) : carried;
       }
     }
   }
-  const sourceOptional = teamBranch === void 0;
-  let sourceResult = null;
   const startBody = {
     slug,
     platform,
@@ -2005,18 +2109,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     } : {}
   };
   const startedAt = Date.now();
-  let start;
-  try {
-    start = await json("start", startBody);
-  } catch (error) {
-    if (!sourceOptional || !sourceFile || !/source archive goes with a proposed build/i.test(error.message))
-      throw error;
-    warn("The site took no source archive with this build; uploading the build without it.");
-    sourceFile = null;
-    sourceResult = { state: "skipped", reason: "site_refused" };
-    delete startBody.sourceBytes;
-    start = await json("start", startBody);
-  }
+  const start = await json("start", startBody);
   let runs = [], reusedBytes = 0, mismatches = 0, refusals = 0, big = 0;
   const listing = start.reuse;
   const fromRefused = reuse && from !== void 0 && listing?.from !== from;
@@ -2049,8 +2142,8 @@ ${note.trim()}`.slice(0, 2e3) : carried;
   }
   const planned = runs.length;
   async function uploadParts(blob, uploadId, object) {
-    const hash = createHash2("sha256");
-    const sendPart = async (part, offset, end, bytes) => {
+    const count2 = Math.ceil(blob.size / start.partBytes);
+    const sendPart = async (part, segments, bytes, sha) => {
       const url = new URL("/api/native/upload/part", base);
       url.search = new URLSearchParams({
         build: start.build.id,
@@ -2058,7 +2151,6 @@ ${note.trim()}`.slice(0, 2e3) : carried;
         part: String(part),
         ...object ? { object } : {}
       }).toString();
-      const segments = !object && runs.length ? partSegments(runs, offset, end) : [];
       let reused = null;
       if (segments.some((s) => s.kind === "c")) {
         const raw = [];
@@ -2075,7 +2167,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
           body: Buffer.concat(raw),
           segments: formatSegments(segments),
           copied,
-          sha: createHash2("sha256").update(bytes).digest("hex")
+          sha: sha ?? createHash2("sha256").update(bytes).digest("hex")
         };
       }
       for (let attempt = 1; ; attempt++) {
@@ -2098,6 +2190,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
             log(`Part ${part}: ${reason}. Sending this part in full.`);
             if (result.code === "reuse_mismatch" && ++mismatches >= REUSE_MAX_MISMATCHES) runs = [];
             if (result.code === "reuse_unavailable" && ++refusals >= 3) runs = [];
+            if (!bytes) return null;
             reused = null;
             attempt--;
             continue;
@@ -2116,6 +2209,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
             warn(
               `${which}: the send that reuses the earlier build failed (${errorText(error)}); sending its bytes in full.`
             );
+            if (!bytes) return null;
             reused = null;
             attempt--;
             continue;
@@ -2126,44 +2220,19 @@ ${note.trim()}`.slice(0, 2e3) : carried;
         }
       }
     };
-    const count2 = Math.ceil(blob.size / start.partBytes);
-    const parts = await sendInOrder(
-      count2,
-      PARALLEL_PARTS,
-      async (i) => {
-        const offset = i * start.partBytes, end = Math.min(blob.size, offset + start.partBytes);
-        const bytes = Buffer.from(await blob.slice(offset, end).arrayBuffer());
-        hash.update(bytes);
-        return { offset, end, bytes };
-      },
-      (i, { offset, end, bytes }) => sendPart(i + 1, offset, end, bytes)
-    );
-    return { parts, sha256: hash.digest("hex") };
+    return sendNativeParts(blob, start.partBytes, () => object ? [] : runs, sendPart);
   }
+  let completed = false;
   try {
     if (!start.build?.id || !start.uploadId || start.partBytes !== 64 * 1024 ** 2)
       throw new Error("Unexpected native upload parameters.");
-    if (sourceFile && typeof start.sourceUploadId !== "string") {
-      if (!sourceOptional) throw new Error("Unexpected native upload parameters.");
-      sourceFile = null;
-      sourceResult = { state: "skipped", reason: "site_refused" };
-    }
+    if (sourceFile && (typeof start.sourceUploadId !== "string" || !start.sourceUploadId))
+      throw new Error("Source archive required but the site did not open a source upload.");
     const { parts, sha256 } = await uploadParts(file, start.uploadId);
-    let sourceUpload = null;
-    if (sourceFile) {
-      try {
-        sourceUpload = {
-          uploadId: start.sourceUploadId,
-          ...await uploadParts(sourceFile, start.sourceUploadId, "source")
-        };
-      } catch (error) {
-        if (!sourceOptional) throw error;
-        warn(
-          `The source archive didn't upload (${errorText(error)}); completing the build without it.`
-        );
-        sourceResult = { state: "skipped", reason: "upload_failed" };
-      }
-    }
+    const sourceUpload = sourceFile ? {
+      uploadId: start.sourceUploadId,
+      ...await uploadParts(sourceFile, start.sourceUploadId, "source")
+    } : null;
     const files = await filesPending;
     const result = await json(
       "complete",
@@ -2178,15 +2247,16 @@ ${note.trim()}`.slice(0, 2e3) : carried;
       },
       { retry: true }
     );
+    completed = true;
+    if (sourceUpload && (result?.build?.id !== start.build.id || result.source?.state !== "attached" || result.source.buildId !== start.build.id || result.source.sha256 !== sourceUpload.sha256)) {
+      throw new Error(
+        `Source archive not confirmed for build ${start.build.id} (expected SHA-256 ${sourceUpload.sha256}). Check the build and attach its source before publishing.`
+      );
+    }
     const who = typeof start.note === "string" ? `. ${start.note}` : "";
     const used = result.build?.version ?? start.build?.version;
     const noReuse = from !== void 0 && !fromRefused && !reusedBytes ? !Array.isArray(listing?.entries) ? "the site didn't list its files this time" : planned ? "the site didn't copy them this time" : big ? `none of this zip's files of ${byteSize(REUSE_MIN_ENTRY)} or more is unchanged from it` : `every file in this zip is under ${byteSize(REUSE_MIN_ENTRY)}, too small to copy` : null;
     const v = typeof used === "string" && used ? ` (version ${used})` : "";
-    if (source !== void 0 && (sourceOptional || result.source && typeof result.source.state === "string"))
-      sourceResult = result.source && typeof result.source.state === "string" ? {
-        state: result.source.state,
-        ...typeof result.source.reason === "string" ? { reason: result.source.reason } : {}
-      } : sourceResult ?? { state: "skipped", reason: "site_refused" };
     const summary = uploadSummary({
       sentBytes: file.size - reusedBytes,
       reusedBytes,
@@ -2196,7 +2266,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     const done = {
       id: result.build.id,
       ...result.test ? { test: result.test } : {},
-      ...sourceResult ? { source: sourceResult } : {},
+      ...sourceUpload ? { source: result.source } : {},
       ...reusedBytes ? { reusedBytes, bytes: file.size } : {},
       ...fromRefused ? { fromRefused: true } : {},
       ...Array.isArray(result.replaced) && result.replaced.length ? { replaced: result.replaced } : {},
@@ -2211,6 +2281,7 @@ ${note.trim()}`.slice(0, 2e3) : carried;
     Object.defineProperty(done, "summary", { value: summary });
     return done;
   } catch (error) {
+    if (completed) throw error;
     await json(
       "abort",
       { build: start.build?.id, uploadId: start.uploadId },
@@ -2254,7 +2325,8 @@ var http1Agents = { "http:": null, "https:": null };
 function putOverHttp1(url, { method = "PUT", headers = {}, body } = {}) {
   const target = new URL(url);
   const secure = target.protocol === "https:";
-  const agent = http1Agents[target.protocol] ??= new (secure ? HttpsAgent : HttpAgent)({
+  const copyOnly = body?.length === 0 && headers[SEGMENTS_HEADER];
+  const agent = copyOnly ? false : http1Agents[target.protocol] ??= new (secure ? HttpsAgent : HttpAgent)({
     keepAlive: true,
     maxSockets: PARALLEL_PARTS
   });
@@ -2274,7 +2346,10 @@ function putOverHttp1(url, { method = "PUT", headers = {}, body } = {}) {
           resolveResponse(
             new Response(empty ? null : Buffer.concat(chunks), {
               status,
-              headers: { "content-type": String(res.headers["content-type"] ?? "") }
+              headers: {
+                "content-type": String(res.headers["content-type"] ?? ""),
+                ...res.headers["server-timing"] ? { "server-timing": res.headers["server-timing"] } : {}
+              }
             })
           );
         } catch (error) {
@@ -2283,9 +2358,11 @@ function putOverHttp1(url, { method = "PUT", headers = {}, body } = {}) {
       });
     });
     req.on("error", failed);
+    req.setTimeout(PART_IDLE_MS, () => req.destroy(new Error(`No answer from the site for ${PART_IDLE_MS / 1e3} s.`)));
     req.end(body);
   });
 }
+var PART_IDLE_MS = 12e4;
 function byteSize(bytes) {
   if (bytes < 1024) return `${bytes} bytes`;
   if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -2335,18 +2412,7 @@ A test build's title and note say in plain words what changes and what to test, 
       );
     const result = await uploadNative(input, options);
     console.log(`${result.id}: ${result.message}`);
-    if (result.source)
-      console.log(
-        result.source.state === "attached" ? "Source archive: attached" : `Source archive not attached (${result.source.state}: ${String(
-          result.source.reason ?? ""
-        ).replace(/[()\n]/g, " ").slice(0, 240)}); the build is unaffected.`
-      );
-    if (result.source && result.source.state !== "attached" && options.teamBranch !== void 0) {
-      console.error(
-        `Attach the source now: node web/scripts/native-source-add.mjs ${result.id} <source.tar.gz> --staging|--prod --write. Players can download a build's source only once it is attached.`
-      );
-      process.exitCode = 1;
-    }
+    if (result.source) console.log("Source archive: attached");
     if (result.playback)
       console.log(
         result.playback.stored ? `Playback result stored (${result.playback.profile}/${result.playback.mode}: ${result.playback.proves ? "proves" : "does not prove"} equivalence, ${result.playback.passed} passed, ${result.playback.failed} failed).` : `Playback result not stored (${String(result.playback.error ?? "").replace(/[()\n]/g, " ").slice(0, 240)}); the build is unaffected.`
@@ -2385,6 +2451,7 @@ export {
   onlineLibraryWarning,
   putOverHttp1,
   sendInOrder,
+  sendNativeParts,
   tarEntries,
   uploadNative
 };
