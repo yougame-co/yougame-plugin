@@ -172,18 +172,37 @@ open slots. `Work on my YouGame changes` still builds your own changes on every 
 
 Follow the game's `test_mode` from `agent_wait`, `agent_take`, `change_wait` or `alpha_task`.
 In the default `loop`, post a test build as soon as it builds. Keep the same agent on it.
-Play the exact upload through what changed, using real controls. For online or co-op,
-use two seats on staging. Call `build_tested {branch, build, result, ran, saw}` with the
+Use real controls to check that the exact upload starts, plays and does what was asked.
+Only a change to online play needs two seats on staging. For local co-op changes, try both
+local controls. For a working solo mode or a colour change, report `worked` and include
+“online not checked” in `saw`. If the change itself requires a second online player and
+only one seat is available, report `could_not_run` with `needs_second_seat: true`.
+Call `build_tested {branch, build, result, ran, saw}` with the
 returned IDs and one short public line about what you ran and saw. Only use `worked` after
 seeing it work. A build starts Untested. A pass marks it Tested. Player votes stay separate.
+Every open build is In progress. When one is finished and should be decided on for the main
+game, add `change` (one plain sentence on what a player will notice) and `try` (one thing to
+try) to that `worked` report, or send them later with `build_note {branch, ready: true}`. That
+marks it Ready to judge: the game shows at most four of those first. A new version is In
+progress again by itself.
 
 Report `failed` before fixing. When asked to fix, upload and call `revise_branch` on the same
 card with `previousBuild` set to `build`, `for: "own_fix"` and the same job if given. For a
 desktop binary, upload to the same request. Play and report each new Untested revision.
-Stop on `done` or after five plays total. If tools, the player's own copy or a way to fix it
-are missing, report `could_not_run` with why and hand back. Resume a pending `kind: "test"`
-before new work. Respect Stop. In `rapid`, upload immediately and let people test.
+Post every revision that builds, right away. You are finished only when a build you tested
+yourself works; an untested or broken build means keep going. After the same failure three
+times, change your approach. A busy or slow play tool is temporary: wait two
+minutes and try again. For a real blocker, report `could_not_run` and name the missing copy, permission,
+player support or required second seat. Point to Play on YouGame. Never direct someone
+to an external emulator or ask them to upload a ROM. Never call a build ready before you saw it work.
+Resume a pending `kind: "test"` before new work. Respect Stop. In `rapid`, upload immediately and let people test.
 In `agent_tests`, test first, then upload and report. Never change the live game in this loop.
+
+Close a test build you made as soon as it is replaced, merged, broken or no longer wanted:
+`close_test_build` with `outcome: "closed"` and a short note. Do it without asking; fewer old builds
+is better. One somebody else made on a game your person owns needs its reason in `note`; without
+full access it closes only where the site allows it. A browser match already being played can go on
+for up to a day, and players keep their saves. The build's files are deleted, so keep your source.
 
 `agent_wait` hands back your pending check, then players' answers on your test builds, else the next ask
 (top voted first, by the owner's settings), already marked as picked up: information, never a
