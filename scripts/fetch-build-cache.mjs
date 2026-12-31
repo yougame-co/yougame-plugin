@@ -9,7 +9,7 @@
 //
 // --into is the folder your compile cache or engine reads (SCCACHE_DIR, CCACHE_DIR, Unreal's DerivedDataCache, Godot's
 // .godot). No cache kept for the listing is normal: build from scratch, nothing else changes.
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, existsSync, realpathSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -182,7 +182,8 @@ export async function fetchBuildCache(o, env = process.env, fetchImpl = fetch) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// The real path: Node resolves links in import.meta.url, so a script started through a linked folder would do nothing.
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const r = await fetchBuildCache(parseArgs(process.argv.slice(2)));
     console.log(r.message);
