@@ -29,6 +29,21 @@ No terminal needed. The address is `https://yougame.co/mcp`.
 
 Then ask your agent to publish the game in your project.
 
+## Gemini CLI
+
+With [Gemini CLI](https://geminicli.com/docs/get-started/authentication/) set up on your computer,
+run this in a terminal.
+
+```sh
+gemini mcp add --transport http --scope user yougame https://yougame.co/mcp
+```
+
+Start Gemini CLI and type `/mcp auth yougame`. Sign in and press Allow on the YouGame tab.
+Check `/mcp list`, then ask Gemini to use YouGame to pick up your changes. If the connection
+expires, use `/mcp auth yougame` again. Finish sign-in interactively before using
+[headless mode](https://geminicli.com/docs/cli/headless/) with `gemini -p`. Tools that need
+confirmation may require an interactive session.
+
 ## Claude Code
 
 The plugin adds the skills and commands below on top of the connection. In Claude Code (the
@@ -183,7 +198,7 @@ seeing it work. A build starts Untested. A pass marks it Tested. Player votes st
 Every open build is In progress. When one is finished and should be decided on for the main
 game, add `change` (one plain sentence on what a player will notice) and `try` (one thing to
 try) to that `worked` report, or send them later with `build_note {branch, ready: true}`. That
-marks it Ready to judge: the game shows at most four of those first. A new version is In
+marks it Ready to review: the game shows at most four of those first. A new version is In
 progress again by itself.
 
 Report `failed` before fixing. When asked to fix, upload and call `revise_branch` on the same

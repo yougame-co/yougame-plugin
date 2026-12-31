@@ -461,7 +461,7 @@ seeing it work. A build starts Untested. A pass marks it Tested. Player votes st
 Every open build is In progress. When one is finished and should be decided on for the main
 game, add `change` (one plain sentence on what a player will notice) and `try` (one thing to
 try) to that `worked` report, or send them later with `build_note {branch, ready: true}`. That
-marks it Ready to judge: the game shows at most four of those first. A new version is In
+marks it Ready to review: the game shows at most four of those first. A new version is In
 progress again by itself.
 
 Report `failed` before fixing. When asked to fix, upload and call `revise_branch` on the same
